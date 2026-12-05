@@ -1,0 +1,30 @@
+{
+  "description": "never-say-it-twice: tells Claude what the project keeps at session start, and runs nsit commands typed in the Bash tool",
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "SessionStart"],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "PreToolUse"],
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  }
+}

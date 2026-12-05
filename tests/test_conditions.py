@@ -1,0 +1,107 @@
+from __future__ import annotations
+
+import unittest
+
+from nsit.conditions import FORBID_ERROR, parse_forbid, parse_until
+from nsit.errors import InputError
+
+
+class ParseUntilTest(unittest.TestCase):
+    def check(self, text, kind, value, phrase):
+        self.assertEqual(parse_until(text), {"type": kind, "value": value, "text": phrase}, text)
+
+    def test_empty(self):
+        self.assertIsNone(parse_until(""))
+        self.assertIsNone(parse_until("   "))
+        self.assertIsNone(parse_until("until"))
+
+    def test_words_for_no_end_mean_no_condition(self):
+        for text in ("never", "None", "n/a", "-", "forever", "permanent", "indefinitely", "no end", "until: never",
+                     "(none)", "[n/a]", "no end date", "Indefinite.", "until (never)"):
+            self.assertIsNone(parse_until(text), text)
+
+    def test_session(self):
+        for text in ("session", "this session", "today", "end of session", "End of this session.", "until today",
+                     "(session)"):
+            self.check(text, "session", "session", "until the end of this session")
+
+    def test_date(self):
+        for text in ("2026-12-31", "date 2026-12-31", "date: 2026-12-31", "until 2026-12-31"):
+            self.check(text, "date", "2026-12-31", "until 2026-12-31")
+
+    def test_impossible_date(self):
+        with self.assertRaises(InputError) as caught:
+            parse_until("2026-02-30")
+        self.assertIn("not a real date", caught.exception.messages[0])
+
+    def test_merged(self):
+        for text in ("merged redesign", "merged:redesign", "Merged: redesign", "until merged redesign"):
+            self.check(text, "merged", "redesign", "until branch redesign is merged")
+        self.check("merged feature/new-cart", "merged", "feature/new-cart", "until branch feature/new-cart is merged")
+
+    def test_merged_in_the_words_people_use(self):
+        for text in ("the redesign branch is merged", "until the redesign branch is merged", "redesign branch is merged",
+                     "redesign merged", "redesign is merged into main", "branch redesign is merged",
+                     "redesign has been merged to main", "redesign gets merged"):
+            self.check(text, "merged", "redesign", "until branch redesign is merged")
+
+    def test_a_merge_without_a_branch_name_stays_manual(self):
+        for text in ("the branch is merged", "it is merged", "the redesign PR is merged", "merged into main"):
+            self.check(text, "manual", text, "until " + text)
+
+    def test_tag(self):
+        self.check("tag v2.0", "tag", "v2.0", "until tag v2.0 exists")
+
+    def test_version(self):
+        self.check("release 2.0", "version", "2.0", "until version 2.0")
+        self.check("version 3.1.4", "version", "3.1.4", "until version 3.1.4")
+
+    def test_exists_and_gone(self):
+        self.check("exists src/new-api.ts", "exists", "src/new-api.ts", "until src/new-api.ts exists")
+        self.check("gone src/legacy/", "gone", "src/legacy/", "until src/legacy/ is gone")
+        self.check("deleted old.js", "gone", "old.js", "until old.js is gone")
+        self.check("Makefile exists", "exists", "Makefile", "until Makefile exists")
+        self.check("LICENSE is gone", "gone", "LICENSE", "until LICENSE is gone")
+
+    def test_manual(self):
+        self.check("the API is stable", "manual", "the API is stable", "until the API is stable")
+        self.check("(the API is stable)", "manual", "(the API is stable)", "until (the API is stable)")
+
+    def test_until_is_not_doubled(self):
+        self.check("until the API is stable.", "manual", "the API is stable", "until the API is stable")
+        self.check("Until: Q3 ends", "manual", "Q3 ends", "until Q3 ends")
+
+    def test_every_text_reads_back_as_the_same_condition(self):
+        for text in ("today", "2026-12-31", "merged feature/x", "tag v2.0", "release 2.0", "exists src/a.ts",
+                     "gone lib/old/", "the API is stable", "exists Makefile", "gone LICENSE", "deleted legacy",
+                     "the redesign branch is merged", "redesign is merged into main", "exists src/[id]/page.tsx"):
+            parsed = parse_until(text)
+            self.assertEqual(parse_until(parsed["text"]), parsed, text)
+
+
+class ParseForbidTest(unittest.TestCase):
+    def test_run_and_edit(self):
+        self.assertEqual(parse_forbid(["run git push --force", "Edit: ./src/pages/checkout/"]), [
+            {"action": "run", "pattern": "git push --force"},
+            {"action": "edit", "pattern": "src/pages/checkout/**"},
+        ])
+
+    def test_entries_are_split_unwrapped_and_deduplicated(self):
+        self.assertEqual(parse_forbid(["run `npm   install`; run npm install, edit src/*.{ts,tsx}"]), [
+            {"action": "run", "pattern": "npm install"},
+            {"action": "edit", "pattern": "src/*.{ts,tsx}"},
+        ])
+
+    def test_invalid_entries(self):
+        for value in ("git push", "running tests", "run", "delete src/"):
+            with self.assertRaises(InputError) as caught:
+                parse_forbid([value])
+            self.assertEqual(caught.exception.messages, [FORBID_ERROR], value)
+
+    def test_empty(self):
+        self.assertEqual(parse_forbid([]), [])
+        self.assertEqual(parse_forbid([""]), [])
+
+
+if __name__ == "__main__":
+    unittest.main()

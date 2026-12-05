@@ -1,5 +1,8 @@
 {
   "name": "never-say-it-twice",
   "version": "0.1.0",
-  "description": "My entry for the Never say it twice challenge."
+  "description": "Remembers what your team agreed and why, ends rules when they stop applying, shows each rule only where it belongs, learns from failed commands and blocks rules that keep being broken. No model or network calls.",
+  "author": {
+    "name": "pajazi"
+  }
 }
