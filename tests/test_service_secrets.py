@@ -12,7 +12,10 @@ MARKER = FakeRedactor.MARKER
 IN_FIELD = "{}: `{}` holds something that looks like a secret; give it without that part"
 NOW_A_SECRET = "its {} now matches a secret; record it again without that part"
 COMMITS = "rule: Write commit messages in English.\nwhy: The team is international."
-BILLING = "rule: Keep the billing area tidy.\nwhy: Customers see it.\npaths: src/billing/\nuntil: merged billing-rewrite"
+BILLING = (
+    "rule: Keep the billing area tidy.\nwhy: Customers see it until the rewrite is merged.\npaths: src/billing/\n"
+    "until: merged billing-rewrite"
+)
 COMPOSE = "rule: Start the stack first.\nwhy: The tests need it.\ncommands: docker compose up billing"
 
 
@@ -86,7 +89,7 @@ class WrittenOnlyTest(ServiceTestCase):
     """Values the plugin writes itself are never redacted or checked, whatever a .env holds."""
 
     PLUGIN_WORDS = ["session", "active", "created", "said again", "rule", "block", "s1", "2026-12-05", "CLAUDE"]
-    BODY = PNPM + "until: session\nforbid: run npm install\nenforce: block\n"
+    BODY = PNPM + "quote: just for now\nuntil: session\nforbid: run npm install\nenforce: block\n"
 
     def test_plugin_values_stay_as_written(self):
         redactor = Redactor(self.PLUGIN_WORDS)
@@ -151,7 +154,7 @@ class MatchTextTest(ServiceTestCase):
 
     def test_a_keyword_is_not_match_text(self):
         redactor = Redactor(["session", "never"])
-        self.assertEqual(self.service(redactor=redactor).remember(PNPM + "until: session").code, 0)
+        self.assertEqual(self.service(redactor=redactor).remember(PNPM + "quote: just for now\nuntil: session").code, 0)
         self.assertEqual(self.service(redactor=redactor).remember(COMMITS + "\nuntil: never").code, 0)
         self.assertEqual([item["until"] and item["until"]["type"] for item in self.memory()["items"]], ["session", None])
 

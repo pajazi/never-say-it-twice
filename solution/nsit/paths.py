@@ -19,6 +19,7 @@ class Paths:
         self.state_dir = self.data_dir / "state"
         self.errors_log = self.state_dir / "errors.log"
         self.lock_file = self.state_dir / "lock"
+        self.pending_file = self.state_dir / "pending.json"
         self.gitignore = self.data_dir / ".gitignore"
         self.rules_dir = self.root / RULES_DIR
         self.claude_mds = (self.root / "CLAUDE.md", self.root / ".claude" / "CLAUDE.md")

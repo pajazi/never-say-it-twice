@@ -10,7 +10,7 @@ from tests.support import README_HEREDOC, HookFlowTestCase
 PNPM = "rule: Use pnpm, not npm\nwhy: npm rewrites the lockfile\nwho: Mia (tech lead)"
 CHECKOUT = (
     "rule: Leave src/pages/checkout/ alone\nwhy: the redesign branch rewrites the whole page\n"
-    "paths: src/pages/checkout/\nuntil: merged redesign"
+    "paths: src/pages/checkout/\nuntil: merged redesign\nquote: hands off the checkout until redesign is merged"
 )
 TESTS_FIRST = "rule: Run the tests before pushing\nwhy: CI is slow\ncommands: git push"
 NO_RULES = "never-say-it-twice: no rules kept yet for this project."

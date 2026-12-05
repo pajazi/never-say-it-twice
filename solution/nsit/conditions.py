@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime
-from typing import List, Optional, Sequence
+from typing import Iterable, List, Optional, Sequence
 
 from .errors import InputError
 from .fields import normalize_glob, split_all, unwrap
@@ -38,7 +38,19 @@ UNTIL_FORMS = (
     ("gone", r"(?:gone|deleted)(?:\s*:\s*|\s+)(\S+)"),
     ("gone", r"(\S+)\s+is\s+(?:gone|deleted)"),
 )
+NO_END_CUE = (
+    "until: nothing in the rule, why or quote says when this ends. Leave the until line out unless the user said when"
+    " it ends; if they did, put their words in quote."
+)
 _FORBID = re.compile(r"(run|edit)\b\s*:?\s*(.+)", re.IGNORECASE)
+_END_CUE = re.compile(
+    r"\b(?:until|till|unless|for\s+now|for\s+the\s+moment|today|tonight|tomorrow"
+    r"|this\s+(?:session|chat|week|sprint|month|quarter|release)|temporar(?:y|ily)|meanwhile|while|as\s+long\s+as"
+    r"|before|after|once|during|freeze|frozen|merge[ds]?|release[ds]?|ship(?:s|ped)?|launch\w*|deadline|expir\w*|ends"
+    r"|\d{4}-\d{2}-\d{2}|january|february|march|april|june|july|august|september|october|november|december"
+    r"|jan|feb|apr|jun|jul|aug|sep|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    re.IGNORECASE,
+)
 
 
 def parse_until(text: str) -> Optional[dict]:
@@ -57,6 +69,11 @@ def parse_until(text: str) -> Optional[dict]:
                 _check_date(value)
             return _until(kind, value)
     return _until("manual", cleaned)
+
+
+def says_when_it_ends(texts: Iterable[str]) -> bool:
+    """Whether any text has a word that speaks of an end, so an until was said and not made up."""
+    return any(_END_CUE.search(text) for text in texts)
 
 
 def parse_forbid(values: Sequence[str]) -> List[dict]:

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import unittest
+from nsit.conditions import NO_END_CUE
 from nsit.fsio import atomic_write_text, read_text
 from nsit.render import SECTION_END, SECTION_START
 from nsit.secrets import CHECK_PATTERNS
@@ -182,6 +183,34 @@ class ReplaceAndEndTest(ServiceTestCase):
         self.assertIn("R1  Use pnpm, not npm.", self.service().list().text)
         self.assertIn("1 ended or replaced; nsit list --all shows them.", self.service().list().text)
         self.assertIn("R2  Leave src/pages/checkout/ alone.  (ended", self.service().list(show_all=True).text)
+
+
+class UntilGuardTest(ServiceTestCase):
+    """An until that nothing the user said stands for is refused: a small model makes one up for a lasting rule."""
+
+    def test_an_until_without_an_end_cue_is_refused(self):
+        for until in ("session", "merged main", "2026-12-31", "tag v2.0", "the API is stable"):
+            self.assertEqual(self.remember(PNPM + "until: " + until), Result(1, "nsit: " + NO_END_CUE), until)
+        self.assertEqual(NO_END_CUE, (
+            "until: nothing in the rule, why or quote says when this ends. Leave the until line out unless the user said"
+            " when it ends; if they did, put their words in quote."
+        ))
+        self.assertEqual(self.kept_files(), {})
+
+    def test_an_end_cue_in_the_rule_the_why_or_only_the_quote_lets_it_through(self):
+        bodies = (
+            "rule: Do not start the dev server this session.\nwhy: The port is taken.\nuntil: session",
+            "rule: Leave the API as it is.\nwhy: It is frozen for the launch.\nuntil: tag v2.0",
+            COMMITS + "\nquote: English only, till the audit is over on 2026-12-31\nuntil: 2026-12-31",
+        )
+        for body in bodies:
+            self.assertEqual(self.remember(body).code, 0, body)
+        self.assertEqual([item["until"]["type"] for item in self.memory()["items"]], ["session", "tag", "date"])
+
+    def test_no_until_and_an_until_that_means_no_end_need_no_cue(self):
+        self.assertEqual(self.remember(PNPM + "until: never").code, 0)
+        self.assertEqual(self.remember(COMMITS).code, 0)
+        self.assertEqual([item["until"] for item in self.memory()["items"]], [None, None])
 
 
 class LostMemoryTest(ServiceTestCase):

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from nsit.conditions import FORBID_ERROR, parse_forbid, parse_until
+from nsit.conditions import FORBID_ERROR, parse_forbid, parse_until, says_when_it_ends
 from nsit.errors import InputError
 
 
@@ -101,6 +101,34 @@ class ParseForbidTest(unittest.TestCase):
     def test_empty(self):
         self.assertEqual(parse_forbid([]), [])
         self.assertEqual(parse_forbid([""]), [])
+
+
+class EndCueTest(unittest.TestCase):
+    CUES = (
+        "until", "till", "unless", "for now", "for the moment", "today", "tonight", "tomorrow", "this session",
+        "this chat", "this week", "this sprint", "this month", "this quarter", "this release", "temporary",
+        "temporarily", "meanwhile", "while", "as long as", "before", "after", "once", "during", "freeze", "frozen",
+        "merge", "merged", "merges", "release", "released", "releases", "ship", "ships", "shipped", "launch",
+        "launches", "launched", "deadline", "expire", "expires", "expired", "ends", "2026-12-31", "january",
+        "february", "march", "april", "june", "july", "august", "september", "october", "november", "december",
+        "jan", "feb", "apr", "jun", "jul", "aug", "sep", "oct", "nov", "dec", "monday", "tuesday", "wednesday",
+        "thursday", "friday", "saturday", "sunday",
+    )
+
+    def test_every_end_cue_counts_in_any_letter_case(self):
+        for cue in self.CUES:
+            self.assertTrue(says_when_it_ends(["Use pnpm.", "it holds {} the audit".format(cue)]), cue)
+            self.assertTrue(says_when_it_ends([cue.upper()]), cue)
+
+    def test_text_that_names_no_end(self):
+        texts = (
+            "Use pnpm, not npm.", "npm rewrites the lockfile", "You may not edit it", "do not mar the output",
+            "the merger of both teams", "an endless loop", "the frontends share it", "membership rules", "v2026-12-311",
+            "a shipment of fixes", "the session store", "octal modes only", "it is always on", "",
+        )
+        for text in texts:
+            self.assertFalse(says_when_it_ends([text]), text)
+        self.assertFalse(says_when_it_ends([]))
 
 
 if __name__ == "__main__":

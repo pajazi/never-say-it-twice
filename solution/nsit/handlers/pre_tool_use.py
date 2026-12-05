@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from ..service import Result
 
 REASON = "never-say-it-twice ran this nsit command itself"
+RECORDING = (("remember",), ("end",))
 UNEXPECTED = "never-say-it-twice hit an unexpected error ({}); details are in {}"
 
 
@@ -48,14 +49,18 @@ def rewrite(tool_input: dict, result: Result) -> dict:
 
 def _run(call: NsitCall, ctx: Context) -> Result:
     from .. import cli
+    from ..paths import Paths
+    from ..pending import Pending
     from ..service import failure
 
+    paths = Paths(ctx.root)
     try:
-        return cli.run(call.argv, call.stdin, ctx)
+        result = cli.run(call.argv, call.stdin, ctx)
+        if result.code == 0 and call.argv[:1] in RECORDING:
+            Pending(paths).clear()
+        return result
     except Exception as error:
         from ..errorlog import log_error
-        from ..paths import Paths
 
         log_error(ctx, "PreToolUse", error)
-        paths = Paths(ctx.root)
         return failure(UNEXPECTED.format(type(error).__name__, paths.rel(paths.errors_log)))

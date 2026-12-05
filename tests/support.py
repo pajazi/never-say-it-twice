@@ -43,7 +43,7 @@ Rules end with `nsit end R1 <reason>`.
 EOF"""
 CHECKOUT = (
     "rule: Leave src/pages/checkout/ alone.\nwhy: The redesign rewrites the page.\npaths: src/pages/checkout/\n"
-    "until: merged redesign\n"
+    "until: merged redesign\nquote: hands off the checkout until the redesign is merged\n"
 )
 
 

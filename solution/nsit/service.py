@@ -3,6 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
+from .conditions import NO_END_CUE, says_when_it_ends
 from .context import Context
 from .errors import InputError, SecretBlocked, StoreError
 from .fields import parse_fields, split_all
@@ -25,6 +26,7 @@ NOT_THERE = "note: nothing in this project is at {} yet; if that is the wrong pl
 ALSO_SHOWS = "{} also shows {}: no record in memory.json, kept as they are."
 PLUGIN = "never-say-it-twice"
 DEFAULT_BY = "the user"
+END_CUE_FIELDS = ("rule", "why", "quote")
 
 
 @dataclass(frozen=True)
@@ -81,6 +83,8 @@ class MemoryService:
         applies = item["applies_to"]
         applies["paths"] = folder_globs(applies["paths"], self.ctx.root)
         self._refuse(redact_written(item, self.redactor.redact))
+        if item["until"] and not says_when_it_ends(" ".join(fields.get(key, [])) for key in END_CUE_FIELDS):
+            raise InputError([NO_END_CUE])
         with self._locked():
             memory = self._load()
             existing, said_again = self._kept(memory, item, fields)
