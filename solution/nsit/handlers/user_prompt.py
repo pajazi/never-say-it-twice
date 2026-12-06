@@ -6,6 +6,7 @@ from ..context import Context
 from ..cues import rule_sentences
 from ..paths import Paths
 from ..pending import Pending
+from .ended import ended_text, expire
 
 SEEMS = "never-say-it-twice: this message seems to state a project rule, decision or convention:"
 RECORD = (
@@ -14,17 +15,22 @@ RECORD = (
     " ends; same: <id> if it repeats a kept rule, replaces: <id> if it changes one). Skip what is only about the task"
     " at hand."
 )
+ENDED = "never-say-it-twice: these rules just ended and no longer apply:"
 
 
 def handle(payload: dict, ctx: Context) -> Optional[dict]:
+    ended = expire(ctx, "UserPromptSubmit")
     pending = Pending(Paths(ctx.root))
     prompt = payload.get("prompt")
     sentences = rule_sentences(prompt) if isinstance(prompt, str) else []
-    if not sentences:
+    if sentences:
+        pending.mark(ctx.session_id)
+    else:
         pending.clear()
+    lines = ([ENDED + " " + ended_text(ended)] if ended else []) + ([reminder(sentences)] if sentences else [])
+    if not lines:
         return None
-    pending.mark(ctx.session_id)
-    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": reminder(sentences)}}
+    return {"hookSpecificOutput": {"hookEventName": "UserPromptSubmit", "additionalContext": "\n".join(lines)}}
 
 
 def reminder(sentences: List[str]) -> str:

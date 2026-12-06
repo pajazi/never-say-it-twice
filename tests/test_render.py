@@ -6,7 +6,7 @@ import unittest
 from nsit.memory import Memory
 from nsit.render import (
     SECTION_END, SECTION_START, claude_section, imports_section, item_line, list_text, rules_file, sentence,
-    until_phrase, where_text,
+    short_rule, until_phrase, where_text,
 )
 from tests.support import make_item
 
@@ -52,6 +52,12 @@ class ItemLineTest(unittest.TestCase):
         self.assertEqual(until_phrase(item), "the end of the session of 2026-12-05")
         del item["source"]["recorded"]
         self.assertEqual(until_phrase(item), "the end of this session")
+
+    def test_short_rule_has_no_final_period_and_at_most_80_characters(self):
+        self.assertEqual(short_rule({"rule": " Use pnpm,  not npm. "}), "Use pnpm, not npm")
+        self.assertEqual(short_rule({"rule": "x" * 79 + " yz."}), "x" * 79)
+        self.assertEqual(short_rule({"rule": "Really?"}), "Really?")
+        self.assertEqual(short_rule({}), "")
 
     def test_where_text(self):
         self.assertEqual(where_text(make_item()), "whole project")

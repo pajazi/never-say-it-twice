@@ -6,8 +6,10 @@ from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence
 from .conditions import NO_END_CUE, says_when_it_ends
 from .context import Context
 from .errors import InputError, SecretBlocked, StoreError
+from .expiry import ended_reason
 from .fields import parse_fields, split_all
 from .fsio import locked
+from .gitinfo import GitInfo
 from .globs import folder_globs, missing_paths
 from .instructions import InstructionFiles
 from .memory import Memory
@@ -61,6 +63,33 @@ class MemoryService:
 
     def list(self, show_all: bool = False) -> Result:
         return self._guarded(self._list, show_all)
+
+    def expire(self) -> List[dict]:
+        """Ends the active items whose end condition is met and returns them; never raises.
+
+        Without memory.json or an active item that has an until, nothing is locked or written.
+        """
+        try:
+            if not self.store.paths.memory_file.exists() or not _can_end(self.store.load()):
+                return []
+            with self._locked():
+                return self._expire(self._load())
+        except (StoreError, SecretBlocked, OSError):
+            return []
+
+    def _expire(self, memory: Memory) -> List[dict]:
+        git = GitInfo(self.ctx.root)
+        ended: List[dict] = []
+        noted = False
+        for item in [item for item in memory.items if item.get("until")]:
+            before = dict(item["until"])
+            reason = ended_reason(item, self.ctx, git)
+            noted = noted or item["until"] != before
+            if reason and memory.get(item.get("id")) is item:
+                ended.append(memory.archive_item(item["id"], "ended", reason, self.ctx.timestamp, PLUGIN))
+        if ended or noted:
+            self._commit(memory)
+        return ended
 
     def _guarded(self, action: Callable[..., Result], *args: Any) -> Result:
         self.notes = []
@@ -215,6 +244,10 @@ def confirmation(headline: str, item: dict, replaced: Sequence[str] = ()) -> str
     if replaced:
         lines.append("  replaces: {} (moved to the archive)".format(", ".join(replaced)))
     return "\n".join(lines)
+
+
+def _can_end(memory: Memory) -> bool:
+    return any(item.get("until") for item in memory.items)
 
 
 def _ids(values: Sequence[str]) -> List[str]:

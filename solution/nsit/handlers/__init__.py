@@ -13,6 +13,7 @@ HANDLERS = {
     "PreToolUse": "pre_tool_use",
     "UserPromptSubmit": "user_prompt",
     "Stop": "stop",
+    "SessionEnd": "session_end",
 }
 
 

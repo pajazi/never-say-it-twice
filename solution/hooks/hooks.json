@@ -1,5 +1,5 @@
 {
-  "description": "never-say-it-twice: tells Claude what the project keeps at session start, reminds it to record a rule the user states, and runs nsit commands typed in the Bash tool",
+  "description": "never-say-it-twice: tells Claude what the project keeps at session start, reminds it to record a rule the user states, ends rules whose end condition is met, and runs nsit commands typed in the Bash tool",
   "hooks": {
     "SessionStart": [
       {
@@ -7,7 +7,10 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "SessionStart"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "SessionStart"
+            ],
             "timeout": 15
           }
         ]
@@ -19,7 +22,10 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "UserPromptSubmit"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "UserPromptSubmit"
+            ],
             "timeout": 15
           }
         ]
@@ -31,7 +37,10 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "Stop"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "Stop"
+            ],
             "timeout": 15
           }
         ]
@@ -44,7 +53,25 @@
           {
             "type": "command",
             "command": "python3",
-            "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", "PreToolUse"],
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "PreToolUse"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "SessionEnd"
+            ],
             "timeout": 15
           }
         ]

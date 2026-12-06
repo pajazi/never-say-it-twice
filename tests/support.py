@@ -4,6 +4,7 @@ import json
 import os
 import random
 import shlex
+import shutil
 import string
 import subprocess
 import sys
@@ -45,6 +46,29 @@ CHECKOUT = (
     "rule: Leave src/pages/checkout/ alone.\nwhy: The redesign rewrites the page.\npaths: src/pages/checkout/\n"
     "until: merged redesign\nquote: hands off the checkout until the redesign is merged\n"
 )
+needs_git = unittest.skipUnless(shutil.which("git"), "git is not installed")
+
+
+def git(root: Path, *args: str, when: str = "2026-12-01T09:00:00Z") -> str:
+    """Runs git in root without the machine's own git settings; a commit it makes is dated when."""
+    env = dict(os.environ, GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1", GIT_AUTHOR_DATE=when, GIT_COMMITTER_DATE=when)
+    identity = ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false"]
+    done = subprocess.run(["git", "-C", str(root)] + identity + list(args), capture_output=True, env=env, timeout=30)
+    if done.returncode:
+        raise AssertionError("git {}: {}".format(" ".join(args), done.stderr.decode("utf-8", "replace")))
+    return done.stdout.decode("utf-8").strip()
+
+
+def git_repo(root: Path, branch: str = "main") -> None:
+    """A repository in root whose first commit is on branch."""
+    git(root, "init", "-q")
+    git(root, "symbolic-ref", "HEAD", "refs/heads/" + branch)
+    commit(root, "start")
+
+
+def commit(root: Path, message: str, when: str = "2026-12-01T09:00:00Z") -> str:
+    git(root, "commit", "-q", "--allow-empty", "-m", message, when=when)
+    return git(root, "rev-parse", "HEAD")
 
 
 def fake(length: int, seed: int, alphabet: str = ALNUM) -> str:

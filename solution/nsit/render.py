@@ -28,6 +28,11 @@ def sentence(text: object) -> str:
     return body + "."
 
 
+def short_rule(item: dict, limit: int = 80) -> str:
+    """The rule for a mention inside a sentence: no period at its end, cut to limit characters."""
+    return " ".join(str(item.get("rule") or "").split()).rstrip(" .")[:limit].rstrip()
+
+
 def where_text(item: dict) -> str:
     applies = item.get("applies_to") or {}
     paths, commands, tasks = (applies.get(scope) or [] for scope in SCOPES)

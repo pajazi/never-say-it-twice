@@ -16,6 +16,7 @@ class Context:
     root: Path
     session_id: str = ""
     now: datetime = field(default_factory=_utc_now)
+    session_over: bool = False
 
     @classmethod
     def from_hook(cls, payload: dict, env: Mapping[str, str]) -> Context:
