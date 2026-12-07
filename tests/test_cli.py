@@ -46,7 +46,8 @@ class CliTest(unittest.TestCase):
     def test_the_template(self):
         self.assertEqual(cli.REMEMBER_TEMPLATE, TEMPLATE)
         self.assertIn("\n\n" + TEMPLATE + "\n  Leave out every line that does not apply.\n  More fields: when, ", cli.USAGE)
-        self.assertIn(", kind (rule or lesson), enforce (block, the default, or remind).\nnsit list", cli.USAGE)
+        new = ", new (yes, when nsit took it for a kept rule and it is another one).\nnsit list"
+        self.assertIn(", kind (rule or lesson), enforce (block, the default, or remind)" + new, cli.USAGE)
         self.assertEqual(cli.USAGE.count("forbid"), 1)
         self.assertEqual(cli.REMEMBER_HINT, "remember reads its fields from a heredoc:\n" + TEMPLATE)
 

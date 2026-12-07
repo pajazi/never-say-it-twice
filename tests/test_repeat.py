@@ -147,13 +147,14 @@ class WhichRuleTest(ServiceTestCase):
 
     def test_a_changed_rule_for_another_scope_is_a_new_item(self):
         self.remember("rule: Use tabs, not spaces.\nwhy: the team agreed.\npaths: src/")
-        result = self.remember("rule: Use spaces, not tabs.\nwhy: YAML needs them.\npaths: config/", "s2")
+        result = self.remember("rule: Use spaces, not tabs.\nwhy: YAML needs them.\npaths: config/\nnew: yes", "s2")
         self.assertNotIn("moved to the archive", result.text)
         self.assertEqual([item["id"] for item in self.memory()["items"]], ["R1", "R2"])
 
     def test_one_other_word_makes_a_new_rule_and_keeps_the_old(self):
         self.remember("rule: Run the unit test suite and the linter before pushing.\nwhy: CI is slow.\nwho: Mia")
-        result = self.remember("rule: Run the unit test suite and the formatter before pushing.\nwhy: Diffs stay small.", "s2")
+        formatter = "rule: Run the unit test suite and the formatter before pushing.\nwhy: Diffs stay small.\nnew: yes"
+        result = self.remember(formatter, "s2")
         self.assertTrue(result.text.startswith("Saved R2: "))
         self.assertEqual([(item["id"], item["times_said"]) for item in self.memory()["items"]], [("R1", 1), ("R2", 1)])
         self.assertEqual(self.memory()["archive"], [])

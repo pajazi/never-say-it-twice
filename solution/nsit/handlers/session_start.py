@@ -4,7 +4,7 @@ from typing import List, Sequence
 
 from ..context import Context
 from ..paths import MEMORY_FILE, RULES_DIR, Paths
-from .ended import ended_text, expire
+from .ended import ended_text, expire, written_back
 
 PROTOCOL_START = (
     "When the user states a rule, decision, convention or constraint for this project (even in passing, and"
@@ -22,6 +22,16 @@ PROTOCOL_END = (
 ENDED = "Ended since the last session; they no longer apply, even if an instruction file still shows them:"
 MANUAL = "The plugin cannot check when these end; once it has happened, run nsit end <id> <reason>:"
 MISSING = "The paths of these no longer exist; end them, or record them again with the new path and replaces: <id>:"
+WRITTEN_BACK = (
+    "never-say-it-twice wrote its rules back to {0}: they were missing or had been changed by hand. Read {0} now;"
+    " what they say applies."
+)
+STALE = (
+    "These lines of {} name a path that is not in the project any more; tell the user and propose the fix (the new"
+    " path, or removing the line; a line that ends in an id such as [R2] is changed with nsit: record it again with"
+    " replaces: <id>, or nsit end <id> <reason>):"
+)
+MAX_STALE = 5
 
 
 def handle(payload: dict, ctx: Context) -> dict:
@@ -42,20 +52,23 @@ def _report(ctx: Context) -> List[str]:
 
 
 def report(ctx: Context) -> List[str]:
-    """The summary line; under it what just ended, what only the user can end and whose paths are gone."""
+    """The summary line; under it what just ended, what was written back, and what the user has to end or fix."""
     from ..errors import StoreError
     from ..secrets import Redactor
     from ..store import Store
 
     paths = Paths(ctx.root)
     ended = expire(ctx, "SessionStart")
+    written = written_back(ctx, "SessionStart")
     try:
         items = Store(paths, Redactor()).load().items
     except StoreError as error:
         return ["never-say-it-twice: {}".format(error)]
     except OSError as error:
         return ["never-say-it-twice could not read {} ({}).".format(MEMORY_FILE, error.strerror or type(error).__name__)]
-    return [summary(paths, items)] + ([ENDED + " " + ended_text(ended)] if ended else []) + notes(ctx, items)
+    lines = [summary(paths, items)] + ([ENDED + " " + ended_text(ended)] if ended else [])
+    lines += [WRITTEN_BACK.format(", ".join(written))] if written else []
+    return lines + notes(ctx, items) + stale_note(ctx, paths)
 
 
 def summary(paths: Paths, items: Sequence[dict]) -> str:
@@ -94,3 +107,22 @@ def notes(ctx: Context, items: Sequence[dict]) -> List[str]:
         " ".join([lead] + ["{} ({}).".format(item.get("id", ""), redact(text)) for item, text in entries])
         for lead, entries in groups if entries
     ]
+
+
+def stale_note(ctx: Context, paths: Paths) -> List[str]:
+    """The lines of the chosen CLAUDE.md that name a path the project no longer has, the plugin's block included."""
+    from ..fsio import read_text
+    from ..stale import stale_paths
+
+    claude_md = paths.claude_md()
+    try:
+        found = stale_paths(read_text(claude_md), ctx.root)[:MAX_STALE]
+    except OSError:
+        return []
+    if not found:
+        return []
+    from ..secrets import Redactor
+
+    redact = Redactor.for_project(ctx.root).redact
+    named = ["line {} ({}).".format(number, redact(path)) for number, path in found]
+    return [" ".join([STALE.format(paths.rel(claude_md))] + named)]

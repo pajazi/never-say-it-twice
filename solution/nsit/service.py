@@ -3,17 +3,19 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from .conditions import ENFORCE_ALONE, NO_BAN, NO_END_CUE, edit_ban, says_it_bans, says_when_it_ends
+from .conditions import ENFORCE_ALONE
 from .context import Context
 from .errors import InputError, SecretBlocked, StoreError
 from .expiry import ended_reason
-from .fields import parse_fields, split_all
+from .fields import split_all
 from .fsio import locked
 from .gitinfo import GitInfo
-from .globs import folder_globs, missing_paths
+from .globs import missing_paths
 from .instructions import InstructionFiles
+from .intake import read_item
 from .memory import Memory
-from .model import FREE_FIELDS, MATCH_FIELDS, build_item, first_id, redact_written
+from .model import first_id, redact_written
+from .outside import outside_notes
 from .paths import Paths, ensure_gitignore
 from .render import enforced_text, list_text, sentence, until_phrase, where_text
 from .repeat import merge_repeat, sessions
@@ -21,14 +23,16 @@ from .secrets import Redactor
 from .store import Store
 
 SECRET_MESSAGE = "not saved, it still looks like it contains a secret ({}). Remove it and try again."
-SECRET_IN_FIELD = "{}: `{}` holds something that looks like a secret; give it without that part"
 NOW_A_SECRET = "its {} now matches a secret; record it again without that part"
 NO_SAME = "same: there is no active item {}; nsit list shows the ids"
+LOOKS_LIKE = (
+    "this looks like {0}: {1} Nothing was saved. If it says that rule again, run this again with the line same: {0};"
+    " if it changes that rule, with replaces: {0}; if it is another rule, with new: yes"
+)
 NOT_THERE = "note: nothing in this project is at {} yet; if that is the wrong place, record it again with replaces: {}"
 ALSO_SHOWS = "{} also shows {}: no record in memory.json, kept as they are."
 PLUGIN = "never-say-it-twice"
 DEFAULT_BY = "the user"
-END_CUE_FIELDS = ("rule", "why", "quote")
 
 
 @dataclass(frozen=True)
@@ -77,6 +81,17 @@ class MemoryService:
         except (StoreError, SecretBlocked, OSError):
             return []
 
+    def sync(self) -> List[str]:
+        """Writes the kept files that no longer say what memory.json holds and returns their names; never raises."""
+        try:
+            if not self.store.paths.memory_file.exists():
+                return []
+            with self._locked():
+                memory = self.store.load()
+                return self.files.sync(memory.items, memory.archive)
+        except (StoreError, SecretBlocked, OSError):
+            return []
+
     def blocked(self, item_id: str) -> None:
         """Adds to the item's history that the guard stopped a call, never what the call was; never raises."""
         try:
@@ -117,23 +132,8 @@ class MemoryService:
         return Result(result.code, "\n".join([result.text] + self.notes))
 
     def _remember(self, body: str) -> Result:
-        fields, errors = parse_fields(body)
-        if errors:
-            raise InputError(errors)
-        self._clean(fields)
-        item = build_item(fields, self.ctx, "")
-        applies = item["applies_to"]
-        applies["paths"] = folder_globs(applies["paths"], self.ctx.root)
-        self._refuse(redact_written(item, self.redactor.redact))
-        said = [" ".join(fields.get(key, [])) for key in END_CUE_FIELDS]
-        if item["until"] and not says_when_it_ends(said):
-            raise InputError([NO_END_CUE])
-        if item["enforce"] and not says_it_bans(said):
-            item["enforce"] = None
-            del fields["forbid"]
-            fields.pop("enforce", None)
-            self.notes.append(NO_BAN)
-        item["enforce"] = item["enforce"] or edit_ban(item["rule"], applies["paths"])
+        item, fields, notes = read_item(body, self.ctx, self.redactor)
+        self.notes += notes
         with self._locked():
             memory = self._load()
             existing, said_again = self._kept(memory, item, fields)
@@ -141,29 +141,13 @@ class MemoryService:
                 return self._repeat(memory, existing, item, fields, said_again)
             replaced = _ids(fields.get("replaces", []))
             changed = None if replaced else memory.find_changed(item)
+            close = None if replaced or changed or fields.get("new") else memory.find_close(item)
+            if close is not None:
+                raise InputError([LOOKS_LIKE.format(close["id"], sentence(close.get("rule")))])
             archived = self._add(memory, item, replaced or ([changed["id"]] if changed else []))
             self._commit(memory)
+        self.notes += outside_notes(self.store.paths, item["rule"], self.redactor.redact)
         return Result(0, self._confirmation("Saved " + item["id"], item, fields, archived))
-
-    def _clean(self, fields: Dict[str, List[str]]) -> None:
-        """Redacts the free text typed into fields; match text must not change, or it would match nothing.
-
-        An until line is checked once it is parsed, with the item: only then is it known to be more than a keyword.
-        """
-        for key in FREE_FIELDS:
-            if fields.get(key):
-                fields[key] = [self.redactor.redact(" ".join(fields[key]))]
-        changed: Dict[str, str] = {}
-        for key in MATCH_FIELDS:
-            for value in fields.get(key, []):
-                redacted = self.redactor.redact(value)
-                if redacted != value:
-                    changed.setdefault(key, redacted)
-        self._refuse(changed)
-
-    def _refuse(self, changed: Dict[str, str]) -> None:
-        if changed:
-            raise InputError([SECRET_IN_FIELD.format(field, redacted) for field, redacted in changed.items()])
 
     def _kept(self, memory: Memory, item: dict, fields: Dict[str, List[str]]) -> Tuple[Optional[dict], bool]:
         """The kept item this call says again or corrects, and whether it counts as said again."""

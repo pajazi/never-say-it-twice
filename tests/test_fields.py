@@ -6,7 +6,7 @@ from nsit.fields import ALIASES, KNOWN_KEYS, field_key, normalize_glob, parse_fi
 
 NOT_A_FIELD = (
     "line {}: '{}' is not a field; the fields are rule, why, who, when, how, quote, paths, commands, tasks, until, "
-    "forbid, enforce, topic, replaces, same, kind"
+    "forbid, enforce, topic, replaces, same, kind, new"
 )
 
 

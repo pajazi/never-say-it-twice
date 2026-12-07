@@ -29,7 +29,8 @@ USAGE = "\n".join([
     "",
     REMEMBER_TEMPLATE,
     "  Leave out every line that does not apply.",
-    "  More fields: when, how, tasks, topic, kind (rule or lesson), enforce (block, the default, or remind).",
+    "  More fields: when, how, tasks, topic, kind (rule or lesson), enforce (block, the default, or remind),"
+    " new (yes, when nsit took it for a kept rule and it is another one).",
     "nsit list [--all]        the rules kept now (--all adds the ended and replaced ones)",
     "nsit end <id> <reason>   end a rule that stopped applying",
 ])

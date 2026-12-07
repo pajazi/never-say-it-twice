@@ -5,7 +5,7 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 KNOWN_KEYS = (
     "rule", "why", "who", "when", "how", "quote", "paths", "commands", "tasks", "until", "forbid", "enforce",
-    "topic", "replaces", "same", "kind",
+    "topic", "replaces", "same", "kind", "new",
 )
 ALIASES = {
     "reason": "why",

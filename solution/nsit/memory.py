@@ -5,6 +5,7 @@ from typing import Iterable, Iterator, List, Optional, Tuple
 
 from .errors import InputError
 from .model import SCOPES, changed_rule, first_id, id_order, same_rule
+from .similar import close
 
 ABOUT = (
     "Kept by the never-say-it-twice Claude Code plugin. Each item says what was agreed (rule), why, "
@@ -71,6 +72,11 @@ class Memory:
             if _scope(other) == scope and changed_rule(other.get("rule", ""), rule)
         )
         return next(changed, None)
+
+    def find_close(self, item: dict) -> Optional[dict]:
+        """The first active item, of any scope and kind, whose rule is close to this one."""
+        rule = item.get("rule", "")
+        return next((other for other in self._others(item) if close(other.get("rule", ""), rule)), None)
 
     def _others(self, item: dict) -> Iterator[dict]:
         return (other for other in self.items if not item.get("id") or other.get("id") != item.get("id"))
