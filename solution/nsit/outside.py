@@ -4,6 +4,7 @@ The plugin only points at them: it never edits text outside its own block, and k
 """
 from __future__ import annotations
 
+import re
 from typing import Callable, Iterator, List, Tuple
 
 from .blocks import find_blocks
@@ -14,6 +15,7 @@ from .similar import close
 MAX_NOTES = 3
 QUOTE_LIMIT = 160
 NOT_AN_INSTRUCTION = ("#", "<!--", "```", "~~~", "@")
+_TAG = re.compile(r"</?[\w:.-]+>")
 NOTE = (
     "note: {} line {} may say the same or the opposite: `{}`. If it does, remove that line with the Edit tool so this"
     " is written once; leave it if it is about something else."
@@ -27,18 +29,26 @@ def outside_notes(paths: Paths, rule: str, redact: Callable[[str], str]) -> List
     for path in paths.claude_mds + (paths.agents_md,):
         try:
             real = path.resolve()
-            lines = [] if real in seen or not path.is_file() else list(_outside_lines(read_text(path)))
+            lines = [] if real in seen or not path.is_file() else list(outside_lines(read_text(path)))
         except OSError:
             continue
         seen.add(real)
         for number, line in lines:
-            if not line.startswith(NOT_AN_INSTRUCTION) and close(line, rule):
-                quoted = redact(line).replace("`", "'")[:QUOTE_LIMIT]
-                notes.append(NOTE.format(paths.rel(path), number, quoted))
+            if may_instruct(line) and close(line, rule):
+                notes.append(NOTE.format(paths.rel(path), number, quoted(line, redact)))
     return notes[:MAX_NOTES]
 
 
-def _outside_lines(text: str) -> Iterator[Tuple[int, str]]:
+def may_instruct(line: str) -> bool:
+    """False for a heading, a comment, a code fence, an import and a line that is only a tag, such as <notes>."""
+    return not line.startswith(NOT_AN_INSTRUCTION) and not _TAG.fullmatch(line)
+
+
+def quoted(line: str, redact: Callable[[str], str]) -> str:
+    return redact(line).replace("`", "'")[:QUOTE_LIMIT]
+
+
+def outside_lines(text: str) -> Iterator[Tuple[int, str]]:
     """(line number, stripped line) of each line that does not start inside a marked block."""
     try:
         blocks = find_blocks(text)

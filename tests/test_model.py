@@ -9,7 +9,9 @@ import nsit.conditions
 from nsit.conditions import FORBID_ERROR
 from nsit.context import Context
 from nsit.errors import InputError
-from nsit.model import build_item, parse_forbid, parse_until, placement, redact_written, scope_of, written_texts
+from nsit.model import (
+    build_item, in_rules_file, parse_forbid, parse_until, placement, redact_written, scope_of, written_texts,
+)
 from tests.support import NOW, make_context, make_item
 
 SCHEMA_KEYS = [
@@ -159,9 +161,12 @@ class PlacementTest(unittest.TestCase):
                                                               {"paths": "src/", "commands": "git push"})]
         self.assertEqual(scopes, ["project", "tasks", "commands", "paths"])
 
-    def test_paths_win_over_commands_and_tasks(self):
-        item = make_item(paths="src/api/**", commands="git push", tasks="releases")
-        self.assertEqual(placement(item), ".claude/rules/never-say-it-twice/src-api.md")
+    def test_only_an_item_limited_to_paths_leaves_claude_md(self):
+        self.assertEqual(placement(make_item(paths="src/api/**")), ".claude/rules/never-say-it-twice/src-api.md")
+        self.assertEqual((in_rules_file(make_item()), in_rules_file(make_item(paths="src/api/**"))), (False, True))
+        for more in ({"commands": "git push"}, {"tasks": "releases"}, {"commands": "git push", "tasks": "releases"}):
+            item = make_item(paths="src/api/**", **more)
+            self.assertEqual((in_rules_file(item), placement(item, "docs/CLAUDE.md")), (False, "docs/CLAUDE.md"), more)
 
 
 class WrittenTextTest(unittest.TestCase):
@@ -181,8 +186,9 @@ class WrittenTextTest(unittest.TestCase):
 
     def test_written_texts_are_the_fields_people_wrote(self):
         self.assertEqual(written_texts(self.item()), [
-            "Keep X out.", "X leaked.", "x-notes", "X Mia", "said X", "X is gone", "X Sam", "X Ana", "X again",
-            "X is risky", "lib/X/**", "src/X/**", "run X", "x work", "X", "until branch X is merged", "X now",
+            "Keep X out.", "X leaked.", "x-notes", "X Mia", "said X", "X chat", "X day", "X is gone", "X Sam", "X Ana",
+            "X again", "X is risky", "X", "lib/X/**", "src/X/**", "run X", "x work", "X", "until branch X is merged",
+            "X now",
         ])
 
     def test_redaction_leaves_what_the_plugin_wrote(self):
@@ -196,14 +202,24 @@ class WrittenTextTest(unittest.TestCase):
         self.assertEqual(item["ended"], {"when": "X", "why": "# is gone", "by": "# Sam"})
         self.assertEqual(item["history"][-1], {
             "when": "X", "event": "said again", "session": "X",
-            "source": {"who": "# Ana", "quote": "# again", "why": "# is risky", "when": "X", "paths": ["lib/#/**"]},
+            "source": {"who": "# Ana", "quote": "# again", "why": "# is risky", "when": "#", "paths": ["lib/#/**"]},
         })
         self.assertEqual((item["id"], item["kind"], item["status"], item["lives_in"]), ("X1", "X", "X", "X.md"))
-        self.assertEqual(item["source"]["when"], "X day")
-        self.assertEqual(item["source"]["how"], "X chat")
+        self.assertEqual((item["source"]["when"], item["source"]["how"]), ("# day", "# chat"))
         self.assertEqual((item["source"]["session"], item["source"]["recorded"]), ("X", "X"))
         self.assertEqual(item["until"], {"type": "merged", "value": "#", "text": "until branch # is merged"})
         self.assertEqual(item["enforce"], {"mode": "block", "forbid": [{"action": "run", "pattern": "# now"}]})
+
+    def test_a_how_or_when_of_the_plugins_own_is_not_text_a_person_wrote(self):
+        for how in ("said in chat", "learned from a failed command", "found in the instruction files"):
+            item = make_item(rule="Keep it.", how=how, when="2026-11-02")
+            item["history"].append({"event": "said again", "source": {"how": how, "when": "2026-12-01"}})
+            self.assertEqual(written_texts(item), ["Keep it.", "npm rewrites the lockfile.", "general", "the user", ""])
+            redact_written(item, lambda text: "#")
+            self.assertEqual((item["source"]["how"], item["source"]["when"]), (how, "2026-11-02"))
+            self.assertEqual(item["history"][-1]["source"], {"how": how, "when": "2026-12-01"})
+        typed = make_item(rule="Keep it.", how="said in chat about db-1", when="2026-11-02, the day db-1 went down")
+        self.assertEqual(written_texts(typed)[5:7], ["said in chat about db-1", "2026-11-02, the day db-1 went down"])
 
     def test_free_text_alone_changes_no_match_field(self):
         item = make_item(rule="Keep X out.", paths="src/api/")

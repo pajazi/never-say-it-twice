@@ -1,6 +1,11 @@
 {
   "name": "never-say-it-twice",
-  "owner": { "name": "pajazi" },
+  "owner": {
+    "name": "pajazi"
+  },
+  "metadata": {
+    "description": "The never-say-it-twice plugin for Claude Code: project memory that keeps what was agreed and why."
+  },
   "plugins": [
     {
       "name": "never-say-it-twice",

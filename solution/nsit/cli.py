@@ -8,6 +8,7 @@ from .secrets import Redactor
 from .service import MemoryService, Result, failure
 
 HELP_WORDS = ("help", "--help", "-h")
+TEXT_FLAG = "--text"
 REMEMBER_TEMPLATE = "\n".join([
     "nsit remember <<'EOF'",
     "rule: <one imperative sentence>",
@@ -19,8 +20,8 @@ REMEMBER_TEMPLATE = "\n".join([
     "until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>,"
     " or a few words>",
     "forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>",
-    "same: <id of a kept rule the user just said again, e.g. R2>",
-    "replaces: <id of a kept rule this one changes, e.g. R2>",
+    "same: <only if it repeats a kept rule: the id at the end of that rule's line, such as R2>",
+    "replaces: <only if it changes a kept rule: that rule's id; never for a line without an id>",
     "EOF",
 ])
 USAGE = "\n".join([
@@ -43,7 +44,7 @@ def run(argv: Sequence[str], stdin: str, ctx: Context) -> Result:
         return Result(0, USAGE)
     command, rest = args[0], args[1:]
     if command == "remember":
-        if rest or not stdin.strip():
+        if rest not in ([], [TEXT_FLAG]) or not stdin.strip():
             return failure(REMEMBER_HINT)
         return MemoryService.for_context(ctx).remember(stdin)
     if command == "list":

@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Iterator, List, Sequence, Tuple
 from urllib.parse import unquote
 
+from .redactions import looks_random
 from .values import SECRET_NAME, TRIVIAL, VARIABLE, is_default, is_setting
 
 SKIP_DIRS = frozenset(
@@ -16,19 +17,26 @@ ENV_FILE = re.compile(r"\.env(?:\..+)?|.+\.env")
 ENV_LINE = re.compile(r"[ \t]*(?:#[ \t]*)?(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*=[ \t]*(.*)")
 QUOTED_ENV_VALUE = re.compile(r"\"((?:[^\"\\]|\\.)*)\"|'([^']*)'|`([^`]*)`")
 INLINE_COMMENT = re.compile(r"[ \t]+#.*")
+ESCAPED = re.compile(r'\\(["\\$`])')
 ENV_SECRET_NAME = r"(?:^|_)(?:pw|pin)(?:_|$)|(?<!by)pass(?:code)?(?:_|$)|(?:^|_)key$"
 SECRET_KEY = re.compile(SECRET_NAME + "|" + ENV_SECRET_NAME, re.I)
 LOCAL_ADDRESS = re.compile(r"(?:[a-z][a-z0-9+.-]*://)?(?:localhost|127\.0\.0\.1|0\.0\.0\.0)(?::\d+)?(?:/\S*)?", re.I)
 URL_PASSWORD = re.compile(r"://(?P<user>[^/\s:@]*):(?P<password>[^/\s]+)@")
-PAIR_PASSWORD = re.compile(r"(?:^|[;?&\s])(?:password|pwd)\s*=\s*(\"[^\"]*\"|'[^']*'|[^;&\s]+)", re.I)
+PAIR_NAME = r"(?:[\w.-]*[_.-])?(?:pass(?:word|wd)?|pwd|secret|token|(?:api|access|private)[_-]?key|sig(?:nature)?)"
+PAIR_SECRET = re.compile(r"(?:^|[;?&\s])" + PAIR_NAME + r"\s*=\s*(\"[^\"]*\"|'[^']*'|[^;&\s]+)", re.I)
+JSON_SECRET = re.compile(r"\"" + PAIR_NAME + r"\"\s*:\s*\"((?:[^\"\\]|\\.)*)\"", re.I)
+HOST_PATH_OR_REFERENCE = re.compile(r"(://(?:[^/\s@]*@)?)[^\s?#,;\"'`\\]*|\$\{[^}]*\}|\$\([^)]*\)")
+PIECE = re.compile(r"(?:\\[nrt])?([^\s,;&?=@:/#\"'`{}\[\]()<>|\\]{10,})")
 
 
 def load_env_values(root: Path) -> List[str]:
     values = set()
     for path in _env_files(Path(root)):
-        for key, value in _assignments(_read_head(path)):
+        text = _read_head(path)
+        for key, value in _assignments(text):
             inner = [(key + "_PASSWORD", password) for password in _inner_passwords(value)]
             values.update(found for name, found in [(key, value)] + inner if _is_secret_value(name, found))
+        values.update(_generated_pieces(text))
     return sorted(values, key=lambda value: (-len(value), value))
 
 
@@ -74,7 +82,10 @@ def _assignments(text: str) -> Iterator[Tuple[str, str]]:
     for line in text.splitlines():
         match = ENV_LINE.match(line)
         if match:
-            yield match.group(1), _unquote(match.group(2).strip())
+            raw = match.group(2).strip()
+            yield match.group(1), _unquote(raw)
+            if raw.startswith('"') and "\\" in raw:
+                yield match.group(1), ESCAPED.sub(r"\1", _unquote(raw))
 
 
 def _unquote(raw: str) -> str:
@@ -87,13 +98,30 @@ def _unquote(raw: str) -> str:
 
 
 def _inner_passwords(value: str) -> Iterator[str]:
-    """Passwords inside a URL (between "user:" and "@") or a connection string (Password=...; Pwd=...)."""
+    """What a secret name stands before inside a value.
+
+    The password of a URL (between "user:" and "@"), and what a connection string, a query or JSON names so:
+    Password=...; ?token=...& and "pass": "...".
+    """
     for match in URL_PASSWORD.finditer(value):
         if match.group("password") != match.group("user"):
             yield match.group("password")
             yield unquote(match.group("password"))
-    for match in PAIR_PASSWORD.finditer(value):
+    for match in PAIR_SECRET.finditer(value):
         yield match.group(1).strip("\"'")
+    yield from JSON_SECRET.findall(value)
+
+
+def _generated_pieces(text: str) -> List[str]:
+    """What looks generated among the parts of an env file's text, each a value of its own.
+
+    A part is what stands between separators, so an entry of a list, a value in JSON or in a query, the user of a
+    URL and a line of a quoted value are each one. An ordinary host name, path or word is never taken: the host
+    and path of a URL and a ${reference} are not looked at, and elsewhere a part counts only when it is a value
+    and reads as random.
+    """
+    pieces = PIECE.findall(HOST_PATH_OR_REFERENCE.sub(r"\1", text))
+    return [piece for piece in pieces if looks_random(piece) and _is_secret_value("", piece)]
 
 
 def _is_reference(value: str) -> bool:

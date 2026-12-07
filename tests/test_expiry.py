@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import os
+import subprocess
+import time
 import unittest
 from dataclasses import replace
 from datetime import datetime, timezone
+from unittest import mock
 
 from nsit.context import Context
 from nsit.expiry import ended_reason
@@ -37,6 +41,24 @@ class ConditionTest(unittest.TestCase):
         self.assertEqual(ended_reason(item, replace(over, session_over=True), FakeGit()), "the session it was for is over")
         dated = make_item(root=self.root, until="2026-12-09")
         self.assertIsNone(ended_reason(dated, replace(over, session_over=True), FakeGit()))
+
+    def test_when_the_session_is_over_only_a_session_condition_is_looked_at(self):
+        over = replace(make_context(self.root, "s2"), session_over=True)
+        (self.root / "dist").mkdir()
+        untils = ("2026-12-01", "merged redesign", "tag v2.0", "version 2.0", "exists dist", "gone legacy/")
+        items = [make_item(root=self.root, until=until) for until in untils]
+        kinds = [item["until"]["type"] for item in items]
+        self.assertEqual(kinds, ["date", "merged", "tag", "version", "exists", "gone"])
+        session = make_item(root=self.root, session_id="s2", until="session")
+        with mock.patch("nsit.gitinfo.subprocess.run") as run:
+            self.assertEqual([ended_reason(item, over, GitInfo(self.root)) for item in items], [None] * len(items))
+            self.assertEqual(ended_reason(session, over, GitInfo(self.root)), "the session it was for is over")
+        run.assert_not_called()
+        self.assertNotIn("seen", items[1]["until"])
+        ctx = make_context(self.root, "s2")
+        met = [ended_reason(item, ctx, FakeGit("v2.0")) for item in items if item["until"]["type"] != "merged"]
+        passed = "its end date 2026-12-01 has passed"
+        self.assertEqual(met, [passed, "tag v2.0 exists", "tag v2.0 exists", "dist exists", "legacy/ is gone"])
 
     def test_a_date_ends_the_day_after(self):
         self.assertEqual(self.reason("2026-12-04"), "its end date 2026-12-04 has passed")
@@ -93,6 +115,41 @@ class ConditionTest(unittest.TestCase):
             item = make_item(root=self.root)
             item["until"] = until
             self.assertIsNone(ended_reason(item, make_context(self.root, "s2"), FakeGit("x")), until)
+
+
+@needs_git
+class LocalDayTest(unittest.TestCase):
+    """The day is the one on the user's machine: Claude Code gives the model that date as today."""
+
+    def setUp(self):
+        self.addCleanup(self.zone, os.environ.get("TZ"))
+        self.zone("America/Los_Angeles")
+        self.item = make_item(until="2026-12-07", quote="until Monday")
+
+    @staticmethod
+    def zone(name):
+        os.environ.pop("TZ", None)
+        if name is not None:
+            os.environ["TZ"] = name
+        time.tzset()
+
+    def at(self, day: int, hour: int) -> Context:
+        return Context.create("/project", session_id="s1", now=datetime(2026, 12, day, hour, 30, tzinfo=timezone.utc))
+
+    def test_an_end_date_lasts_through_the_local_day(self):
+        evening = self.at(8, 1)
+        self.assertEqual((evening.today, evening.timestamp), ("2026-12-07", "2026-12-08T01:30:00Z"))
+        self.assertIsNone(ended_reason(self.item, evening, FakeGit()))
+        after_midnight = self.at(8, 8)
+        self.assertEqual(after_midnight.today, "2026-12-08")
+        self.assertEqual(ended_reason(self.item, after_midnight, FakeGit()), "its end date 2026-12-07 has passed")
+
+    def test_a_rule_is_dated_by_the_local_day_and_stamped_in_utc(self):
+        item = make_item()
+        self.assertEqual((item["source"]["when"], item["source"]["recorded"]), ("2026-12-05", "2026-12-05T10:15:00Z"))
+        self.zone("Pacific/Auckland")
+        late = Context.create("/project", now=datetime(2026, 12, 5, 12, 30, tzinfo=timezone.utc))
+        self.assertEqual((late.today, late.timestamp), ("2026-12-06", "2026-12-05T12:30:00Z"))
 
 
 @needs_git
@@ -185,6 +242,28 @@ class MergedTest(unittest.TestCase):
         for branch in ("main", "origin/main"):
             self.until.update(value=branch, unmerged=True)
             self.assertIsNone(self.reason(), branch)
+
+    @needs_git
+    def test_git_is_asked_about_the_trunk_once_for_all_the_rules(self):
+        git_repo(self.root)
+        branches = ["redesign", "checkout-v2", "search", "billing", "i18n"]
+        for branch in branches:
+            git(self.root, "checkout", "-q", "-b", branch, "main")
+            commit(self.root, "work on " + branch, when=AFTER)
+        git(self.root, "checkout", "-q", "main")
+        git(self.root, "merge", "-q", "--no-ff", "-m", "merge search", "search", when=AFTER)
+        items = [make_item(root=self.root, until="merged " + branch) for branch in branches]
+        info, ctx = GitInfo(self.root), make_context(self.root, "s2")
+        with mock.patch("nsit.gitinfo.subprocess.run", wraps=subprocess.run) as run:
+            reasons = [ended_reason(item, ctx, info) for item in items]
+        self.assertEqual(reasons, [None, None, "branch search is merged", None, None])
+        asked = [call[0][0][3:] for call in run.call_args_list]
+        self.assertEqual(asked.count(["rev-parse", "--verify", "--quiet", "main^{commit}"]), 1)
+        self.assertEqual([args[0] for args in asked], ["rev-parse"] * 2 + ["rev-parse", "merge-base"] * 2
+                         + ["rev-parse", "merge-base", "show"] + ["rev-parse", "merge-base"] * 2)
+        with mock.patch("nsit.gitinfo.subprocess.run", wraps=subprocess.run) as run:
+            self.assertEqual([ended_reason(item, ctx, info) for item in items], reasons)
+        run.assert_not_called()
 
     def test_no_repository_no_branch_or_a_stored_value_that_is_no_hash(self):
         self.assertIsNone(self.reason())

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import unittest
 
 from nsit.fsio import atomic_write_text, read_text
@@ -27,14 +28,15 @@ paths: <only if it is limited to some files or folders, e.g. src/pages/checkout/
 commands: <only if it is about running one command, e.g. git push>
 until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>, or a few words>
 forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>
-same: <id of a kept rule the user just said again, e.g. R2>
-replaces: <id of a kept rule this one changes, e.g. R2>
+same: <only if it repeats a kept rule: the id at the end of that rule's line, such as R2>
+replaces: <only if it changes a kept rule: that rule's id; never for a line without an id>
 EOF
 Leave out every line that does not apply, and never write a password, key or token value in any field. Kept rules \
 end in their id, like [R2]: change or end them only with nsit, never by editing their lines. When one stops applying: \
 nsit end <id> <reason>. nsit list shows them all. A rule with a forbid line is enforced: the plugin stops that command \
 or edit before it runs. When a command fails for a reason a later session would hit again, record the fix the same way \
-with a kind: lesson line."""
+with a kind: lesson line. Without a Bash tool, write the block as plain text at the very end of your reply, with \
+--text after remember (nsit remember --text <<'EOF' ... EOF); the plugin reads it from there."""
 
 
 class SessionFlowTest(HookFlowTestCase):
@@ -58,7 +60,8 @@ class SessionFlowTest(HookFlowTestCase):
         rules = read_text(self.paths.rules_dir / "src-pages-checkout.md")
         self.assertEqual(rules, rules_file(["src/pages/checkout/**"], [scoped]))
         self.assertTrue(rules.startswith('---\npaths:\n  - "src/pages/checkout/**"\n---\n'))
-        self.assertIn("Until: branch redesign is merged. Source: the user, said in chat, ", rules)
+        warned = "Enforced: the plugin warns once per session before edits to src/pages/checkout/**. "
+        self.assertIn("Until: branch redesign is merged. " + warned + "Source: the user, said in chat, ", rules)
         self.assertEqual(read_text(self.paths.gitignore), "state/\n")
         self.assertEqual(self.context("s2"), (
             "never-say-it-twice keeps 3 rules for this project: 2 in CLAUDE.md, 1 in .claude/rules/never-say-it-twice/"
@@ -189,6 +192,22 @@ class CommandFlowTest(HookFlowTestCase):
         self.assertIn("nsit end <id> <reason>", out)
         self.assertIn("\n" + "\n".join(PROTOCOL.split("\n")[1:13]) + "\n", out)
         self.assertEqual(self.bash("nsit list"), (0, "No active rules or lessons.\n", ""))
+
+
+class LeadingSlashTest(HookFlowTestCase):
+    def test_a_path_with_a_leading_slash_is_kept_and_enforced_from_the_project_root(self):
+        (self.root / "src" / "gen").mkdir(parents=True)
+        body = "rule: Never edit the generated client.\nwhy: Codegen overwrites it.\npaths: /src/gen/\nforbid: edit /src/gen/**"
+        code, out, _ = self.remember(body)
+        self.assertEqual((code, "note:" in out), (0, False), out)
+        self.assertIn("\n  applies to: src/gen/**\n  kept in: .claude/rules/never-say-it-twice/src-gen.md\n", out)
+        self.assertIn('paths:\n  - "src/gen/**"\n', read_text(self.paths.rules_dir / "src-gen.md"))
+        for file_path in (str(self.root / "src" / "gen" / "client.ts"), "src/gen/client.ts"):
+            edit = {"session_id": "s2", "tool_name": "Edit", "tool_input": {"file_path": file_path}}
+            answer = json.loads(self.hook("PreToolUse", edit))["hookSpecificOutput"]
+            self.assertEqual(answer["permissionDecision"], "deny", file_path)
+        other = {"session_id": "s2", "tool_name": "Edit", "tool_input": {"file_path": "src/app.ts"}}
+        self.assertEqual(self.hook("PreToolUse", other), "")
 
 
 if __name__ == "__main__":

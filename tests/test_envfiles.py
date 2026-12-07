@@ -7,6 +7,26 @@ from nsit.secrets import REDACTED, Redactor, load_env_values
 from tests.support import fake, secret, temp_root
 
 WORD = "sword" + "fish"
+GENERATED, OTHER = "Hq4" + "zNw8" + "rTy2" + "LmK6", "Wd5" + "pQr7" + "sVx1" + "Bn3J"
+ORDINARY = """
+DATABASE_URL={0}://app:app@mydb.c9akciq32.eu-west-1.rds.example.com:5432/shop?sslmode=require&schema=public_v2
+MONGO_URL=mongodb+srv://cluster0.ab1cd2e.example.net/prod?retryWrites=true&authSource=admin&authMechanism=SCRAM-SHA-256
+ALLOWED_HOSTS=localhost,app.example.com,api-2.example.com,db-7.internal
+CORS_ORIGINS=https://app.example.com,https://admin.example.com:8443
+KAFKA_BROKERS=kafka-1.internal:9092,kafka-2.internal:9092
+ADMIN_EMAILS=ana+ops@example.com,marko.petrovic@example.com
+FEATURES=new-checkout,dark-mode,beta_search_v2
+LOCALES=en-US,de-DE,sr-Latn-RS
+IMAGE=registry.example.com/shop/api:v1.2.3
+AUTH_PROVIDERS=github,google,microsoft
+JSON_FLAGS={{"checkout":"enabled","theme":"dark","region":"eu-west-1","token_type":"bearer"}}
+PATHS=/var/lib/shop/uploads,/var/log/shop,./storage/app-data
+SORT=primary_key=id;sort_key=created_at
+# Rotate the keys every 90 days, see https://wiki.example.com/ops/rotation-2026 for the steps.
+MAIL_FROM="Shop Support <support@example.com>"
+UUID_NAMESPACE=6ba7b810-9dad-11d1-80b4-00c04fd430c8
+DEPLOY=--as $K8S_USER_1A2B3C4D --id ${{RUN_ID_9Z8Y7X6W5V}} --key $(vault read kv/1a2B3c4D5e6F)
+""".format("postgres")
 
 
 class EnvValueTest(unittest.TestCase):
@@ -22,6 +42,17 @@ class EnvValueTest(unittest.TestCase):
         root = self.project({".env": "API_TOKEN=" + a, "a/.env.local": "STRIPE_KEY=" + b, "a/b/c/app.env": "SIGNING_KEY=" + c,
                              "a/b/c/d/.env": "D_TOKEN=" + d, "notes.txt": "OTHER_TOKEN=" + d, ".envrc": "X_TOKEN=" + d})
         self.assertEqual(sorted([a, b, c]), sorted(load_env_values(root)))
+
+    def test_a_double_quoted_value_is_also_known_without_its_backslash_escapes(self):
+        dollar, quote, slash = "pa" + "$$" + fake(6, 81), "pa" + '"' + fake(7, 82), "pa" + "\\" + fake(8, 83)
+        lines = ['DB_PASSWORD="' + dollar.replace("$", "\\$") + '"', 'API_PASSWORD="' + quote.replace('"', '\\"') + '"',
+                 'SMTP_PASSWORD="' + slash.replace("\\", "\\\\") + '"', "RAW_PASSWORD='" + "x\\$" + fake(6, 84) + "'"]
+        known = load_env_values(self.project({".env": "\n".join(lines)}))
+        for value in (dollar, quote, slash):
+            self.assertIn(value, known)
+        self.assertEqual(len(known), 7)
+        redactor = Redactor(known)
+        self.assertEqual(redactor.redact("log in with " + dollar + " or " + slash), "log in with {0} or {0}".format(REDACTED))
 
     def test_quotes_export_and_inline_comments(self):
         values = [secret(seed) for seed in range(65, 71)] + ["two words " + fake(6, 71)]
@@ -114,6 +145,43 @@ class EnvValueTest(unittest.TestCase):
             self.assertIn(password, loaded)
         self.assertNotIn("shopqueue", loaded)
         self.assertNotIn("secret", loaded)
+
+    def test_a_part_of_a_value_that_looks_generated_is_a_value_of_its_own(self):
+        both = [GENERATED, OTHER]
+        for line, parts in (
+            ("HOOK_URL=https://ci.example.com/hook?token=" + GENERATED + "&x=1", [GENERATED]),
+            ("HOOK_URL=https://ci.example.com/hook?id=" + GENERATED + "#top", [GENERATED]),
+            ("GIT_REMOTE=https://" + GENERATED + "@git.example.com/o/r.git", [GENERATED]),
+            ('CREDS={"user":"svc","pass":"' + GENERATED + '"}', [GENERATED]),
+            ('CREDS="{\\"user\\":\\"svc\\",\\"pass\\":\\"' + GENERATED + '\\"}"', [GENERATED]),
+            ('TOKENS=["' + GENERATED + '", "' + OTHER + '"]', both),
+            ("API_KEYS=" + GENERATED + "," + OTHER, both),
+            ('CERT_NOTE="first line\n' + GENERATED + '\nlast"', [GENERATED]),
+            ('CERT_NOTE="first line\\n' + GENERATED + '\\n' + OTHER + '\\nlast"', both),
+        ):
+            loaded = load_env_values(self.project({".env": line + "\n"}))
+            self.assertEqual([part for part in parts if part not in loaded], [], line)
+            self.assertEqual([value for value in loaded if "example" in value and "/" not in value], [], line)
+        root = self.project({".env": "HOOK_URL=https://ci.example.com/hook?token=" + GENERATED + "&x=1\n"})
+        text = "Rotate {} after the audit; the hook is on ci.example.com/hook."
+        self.assertEqual(Redactor.for_project(root).redact(text.format(GENERATED)), text.format(REDACTED))
+
+    def test_what_a_secret_name_stands_before_inside_a_value_is_a_value_of_its_own(self):
+        query, json_pw, client, signed = "sword" + "1", "Sun" + "1", "mari" + "gold7", "Zx" + "9vTq"
+        lines = ("HOOK_URL=https://ci.example.com/hook?token=" + query + "&x=1",
+                 'CREDS={"user":"svc","password":"' + json_pw + '"}',
+                 "OAUTH=client_id=shop-web;client_secret=" + client + ";token_type=bearer",
+                 "BLOB_URL=https://files.example.com/a?sv=2026&sig=" + signed + "&sp=r")
+        loaded = load_env_values(self.project({".env": "\n".join(lines) + "\n"}))
+        whole = [line.split("=", 1)[1] for line in lines]
+        self.assertEqual(sorted(loaded), sorted(whole + [query, json_pw, client, signed]))
+
+    def test_ordinary_hosts_paths_and_words_inside_a_value_are_not_values_of_their_own(self):
+        loaded = load_env_values(self.project({".env": ORDINARY}))
+        whole = [line.split("=", 1)[1].strip('"') for line in ORDINARY.splitlines() if "=" in line and line[0] != "#"]
+        self.assertEqual(sorted(loaded), sorted(whole))
+        text = "Deploy app.example.com from registry.example.com with SCRAM-SHA-256, bearer tokens and github logins."
+        self.assertEqual(Redactor.for_project(self.project({".env": ORDINARY})).redact(text), text)
 
     def nested(self, files: dict) -> Path:
         root = self.project(files)

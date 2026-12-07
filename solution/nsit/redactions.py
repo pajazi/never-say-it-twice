@@ -60,7 +60,7 @@ def _char_kind(char: str) -> int:
     return 0 if char.isdigit() else 1 if char.isupper() else 2
 
 
-def _looks_random(token: str) -> bool:
+def looks_random(token: str) -> bool:
     """True for generated keys; False for UUIDs and for names built from words, such as branch or test names."""
     if len(set(token)) < 10 or UUID.fullmatch(token):
         return False
@@ -83,10 +83,10 @@ def _long_token(match: re.Match) -> str:
     if HEX.fullmatch(token) and match.string.endswith(DIGEST_PREFIXES, 0, match.start()):
         return token
     parts = token.split("/")
-    secret = [len(part) >= 32 and _looks_random(part) for part in parts]
+    secret = [len(part) >= 32 and looks_random(part) for part in parts]
     if any(secret) and all(hidden or wordish(part) for hidden, part in zip(secret, parts)):
         return "/".join(REDACTED if hidden else part for hidden, part in zip(secret, parts))
-    return REDACTED if _looks_random(token) else token
+    return REDACTED if looks_random(token) else token
 
 
 WHOLE_MATCHES = tuple(

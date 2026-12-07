@@ -28,7 +28,10 @@ class ClaudeMdTest(SyncTestCase):
     def test_appends_after_text_without_a_trailing_newline(self):
         original = self.write(self.claude_md, "# Project\n\nUse tabs.")
         self.files.sync([self.wide])
-        self.assertEqual(read_text(self.claude_md), original + "\n\n" + claude_section([self.wide]) + "\n")
+        self.assertEqual(read_text(self.claude_md), original + "\n\n" + claude_section([self.wide]))
+        self.assertEqual(self.files.sync([self.wide]), [])
+        self.files.sync([self.wide, self.second])
+        self.assertEqual(read_text(self.claude_md), original + "\n\n" + claude_section([self.wide, self.second]))
 
     def test_replaces_the_section_in_place(self):
         before, after = "# Project\r\n\r\nIntro  \n\n", "\n\n## Team notes\nKeep this.\n\n"
@@ -37,11 +40,12 @@ class ClaudeMdTest(SyncTestCase):
         self.assertEqual(read_text(self.claude_md), before + claude_section([self.wide, self.second]) + after)
 
     def test_removes_the_section_and_the_blank_line(self):
-        for original in ("# Project\n", "# Project\n\n", "# Project"):
+        crlf = "# P\r\n\r\nUse pnpm."
+        for original in ("# Project\n", "# Project\n\n", "# Project", crlf, crlf + "\r\n"):
             self.write(self.claude_md, original)
             self.files.sync([self.wide])
             self.files.sync([self.scoped], [self.wide])
-            self.assertEqual(read_text(self.claude_md), original if original.endswith("\n") else original + "\n")
+            self.assertEqual(read_text(self.claude_md), original)
 
     def test_removing_a_section_between_user_text(self):
         self.write(self.claude_md, "Top.\n\n" + claude_section([self.wide]) + "\nBottom.\n")
@@ -62,7 +66,7 @@ class ClaudeMdTest(SyncTestCase):
             self.write(self.claude_md, original)
             self.files.sync([self.wide])
             self.files.sync([], [self.wide])
-            self.assertEqual(read_text(self.claude_md), original if original.endswith("\n") else original + "\n")
+            self.assertEqual(read_text(self.claude_md), original)
 
     def test_no_project_items_and_no_file(self):
         self.assertEqual(self.files.sync([self.scoped]), [".claude/rules/never-say-it-twice/src-pages-checkout.md"])
@@ -200,14 +204,28 @@ class RulesFilesTest(SyncTestCase):
         command = make_item("R4", root=self.root, commands="git push")
         task = make_item("R5", root=self.root, rule="Bump the version.", tasks="releases")
         both = make_item("R6", root=self.root, rule="Tag it.", paths="src/api/", commands="git push")
-        self.assertEqual(self.files.sync([command, task, both]),
-                         [".claude/rules/never-say-it-twice/src-api.md", "CLAUDE.md"])
-        self.assertEqual((command["lives_in"], task["lives_in"]), ("CLAUDE.md", "CLAUDE.md"))
-        self.assertEqual(read_text(self.claude_md), claude_section([command, task]) + "\n")
+        self.assertEqual(self.files.sync([command, task, both]), ["CLAUDE.md"])
+        self.assertEqual([item["lives_in"] for item in (command, task, both)], ["CLAUDE.md"] * 3)
+        self.assertEqual(read_text(self.claude_md), claude_section([command, task, both]) + "\n")
         text = read_text(self.claude_md)
         self.assertIn(" Applies to: before `git push`. ", text)
         self.assertIn(" Applies to: tasks about releases. ", text)
-        self.assertIn(" Applies to: src/api/**; before `git push`. ", read_text(self.paths.rules_dir / "src-api.md"))
+        self.assertIn(" Applies to: src/api/**; before `git push`. ", text)
+        self.assertFalse(self.paths.rules_dir.exists())
+
+    def test_an_item_that_gains_a_command_moves_to_claude_md_and_an_empty_rules_file_goes(self):
+        name = ".claude/rules/never-say-it-twice/src-pages-checkout.md"
+        other = make_item("R4", root=self.root, rule="Keep the checkout fast.", paths="src/pages/checkout/")
+        self.files.sync([self.wide, self.scoped, other])
+        self.assertEqual(read_text(self.claude_md), claude_section([self.wide]) + "\n")
+        self.scoped["applies_to"]["commands"] = ["git push"]
+        self.assertEqual(self.files.sync([self.wide, self.scoped, other]), [name, "CLAUDE.md"])
+        self.assertEqual((self.scoped["lives_in"], other["lives_in"]), ("CLAUDE.md", name))
+        self.assertEqual(read_text(self.claude_md), claude_section([self.wide, self.scoped]) + "\n")
+        self.assertEqual(read_text(self.root / name), rules_file(["src/pages/checkout/**"], [other]))
+        other["applies_to"]["tasks"] = ["releases"]
+        self.assertEqual(self.files.sync([self.wide, self.scoped, other]), [name, "CLAUDE.md"])
+        self.assertFalse(self.paths.rules_dir.exists())
 
 
 class SafetyTest(SyncTestCase):

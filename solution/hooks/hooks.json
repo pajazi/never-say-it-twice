@@ -1,5 +1,5 @@
 {
-  "description": "never-say-it-twice: tells Claude what the project keeps at session start, reminds it to record a rule the user states, ends rules whose end condition is met, blocks a command or edit a kept rule forbids, asks for a lesson after a failed command, and runs nsit commands typed in the Bash tool",
+  "description": "never-say-it-twice: tells Claude what the project keeps at session start, reminds it to record a rule the user states, ends rules whose end condition is met, blocks a command or edit a kept rule forbids, asks for a lesson after a failed command and brings it up before that command runs again, asks Claude to tidy stale or repeated instruction lines when it stops, and runs nsit commands typed in the Bash tool",
   "hooks": {
     "SessionStart": [
       {
@@ -56,6 +56,22 @@
             "args": [
               "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
               "PreToolUse"
+            ],
+            "timeout": 15
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/hooks/run.py",
+              "PostToolUse"
             ],
             "timeout": 15
           }

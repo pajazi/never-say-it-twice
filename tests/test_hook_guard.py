@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import json
+import os
+import time
 import unittest
 
-from nsit import handlers, paths
+from nsit import fsio, handlers, paths
 from nsit.fsio import atomic_write_text, read_text
 from nsit.secrets import REDACTED
 from tests.support import HookFlowTestCase
@@ -48,6 +50,13 @@ class GuardFlowTest(HookFlowTestCase):
         self.assertEqual(self.pre_tool_use("git push --force", tool="Read"), "")
         self.assertIn(" Enforced: the plugin blocks `git push --force`. Source: Mia, ", read_text(self.claude_md))
 
+    def test_a_forbid_on_sudo_blocks_what_the_answer_says_it_blocks(self):
+        code, out, _ = self.remember("rule: Never use sudo\nwhy: it broke the file owners\nforbid: run sudo")
+        self.assertEqual((code, out.split("\n")[-2]), (0, "  enforced: the plugin blocks `sudo`"))
+        for command in ("sudo rm -rf /var/cache/x", "sudo -u postgres psql", "cd /srv && sudo apt-get install jq"):
+            self.assertIn("it breaks [R1] Never use sudo. Why: it broke the ", self.denied(self.pre_tool_use(command)))
+        self.assertEqual(self.pre_tool_use("rm -rf /var/cache/x"), "")
+
     def test_a_block_is_noted_in_the_history_without_the_command(self):
         self.remember(FORCE_PUSH)
         before = self.kept_texts()[1:]
@@ -77,6 +86,34 @@ class GuardFlowTest(HookFlowTestCase):
         ):
             self.assertEqual(output, "")
         self.assertIn(" Enforced: the plugin blocks edits to src/gen/**. Source: ", read_text(self.claude_md))
+
+    def test_an_edit_through_a_link_into_a_forbidden_folder_is_denied(self):
+        self.remember(GENERATED)
+        (self.root / "src" / "gen").mkdir(parents=True)
+        os.symlink("src/gen", self.root / "generated")
+        for output in (
+            self.edit(str(self.root / "generated" / "api.ts")), self.edit("generated/api.ts", "Write"),
+            self.pre_tool_use("rm generated/api.ts"),
+        ):
+            self.assertIn("it breaks [R1] Do not edit the generated files by hand.", self.denied(output))
+        self.assertEqual(self.pre_tool_use("cp generated/api.ts /tmp/api.ts"), "")
+
+    @unittest.skipUnless(fsio.fcntl, "this system has no flock")
+    def test_a_forbidden_command_is_still_denied_while_the_lock_is_held(self):
+        self.remember(FORCE_PUSH)
+        with open(self.paths.lock_file, "a") as held:
+            fsio.fcntl.flock(held.fileno(), fsio.fcntl.LOCK_EX)
+            started = time.monotonic()
+            reason = self.denied(self.pre_tool_use("git push --force"))
+            waited = time.monotonic() - started
+            code, _, err = self.bash("nsit end R1 the team allows it now")
+        self.assertIn("it breaks [R1] Never force-push to main.", reason)
+        self.assertLess(waited, 10)
+        self.assertEqual(code, 1)
+        self.assertTrue(err.startswith("nsit: never-say-it-twice hit an unexpected error (TimeoutError)"), err)
+        self.assertEqual([entry["event"] for entry in self.memory()["items"][0]["history"]], ["created"])
+        self.assertIn("it breaks [R1] ", self.denied(self.pre_tool_use("git push --force")))
+        self.assertEqual([entry["event"] for entry in self.memory()["items"][0]["history"]], ["created", "blocked"])
 
     def test_remind_stops_the_first_try_of_a_session_only(self):
         self.remember(FORCE_PUSH + "\nenforce: remind")

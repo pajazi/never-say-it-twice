@@ -7,6 +7,12 @@ from nsit.conditions import (
 )
 from nsit.errors import InputError
 
+CODE_RULES = (
+    "Never edit an existing migration; always add a new one.", "Don't write tests in src/; put them under tests/.",
+    "Never write SQL in src/db; use the query builder.", "Do not change code in src/billing without adding a test.",
+    "Never modify state in src/store reducers; return a new object.", "Never write secrets into config/.",
+)
+
 
 class ParseUntilTest(unittest.TestCase):
     def check(self, text, kind, value, phrase):
@@ -41,6 +47,17 @@ class ParseUntilTest(unittest.TestCase):
             self.check(text, "merged", "redesign", "until branch redesign is merged")
         self.check("merged feature/new-cart", "merged", "feature/new-cart", "until branch feature/new-cart is merged")
 
+    def test_session_in_the_words_people_use(self):
+        for text in ("for this session", "just this session", "today only", "for today", "until the end of the day",
+                     "end of the current session", "this conversation", "for the rest of this session", "this chat",
+                     "the current session", "end of today", "This session only."):
+            self.check(text, "session", "session", "until the end of this session")
+
+    def test_merged_into_a_trunk(self):
+        for text in ("merged feature/x into main", "we merge feature/x into main", "we merged feature/x to master",
+                     "merge branch feature/x into main"):
+            self.check(text, "merged", "feature/x", "until branch feature/x is merged")
+
     def test_merged_in_the_words_people_use(self):
         for text in ("the redesign branch is merged", "until the redesign branch is merged", "redesign branch is merged",
                      "redesign merged", "redesign is merged into main", "branch redesign is merged",
@@ -48,7 +65,8 @@ class ParseUntilTest(unittest.TestCase):
             self.check(text, "merged", "redesign", "until branch redesign is merged")
 
     def test_a_merge_without_a_branch_name_stays_manual(self):
-        for text in ("the branch is merged", "it is merged", "the redesign PR is merged", "merged into main"):
+        for text in ("the branch is merged", "it is merged", "the redesign PR is merged", "merged into main",
+                     "we merge it into main", "for now", "the session store is gone"):
             self.check(text, "manual", text, "until " + text)
 
     def test_tag(self):
@@ -103,7 +121,7 @@ class SaysItBansTest(unittest.TestCase):
 
 class EditBanTest(unittest.TestCase):
     PATHS = ["src/a/**", "docs/**"]
-    WARNED = {"mode": "remind", "forbid": [{"action": "edit", "pattern": path} for path in PATHS]}
+    WARNED = {"mode": "remind", "forbid": [{"action": "edit", "pattern": path} for path in PATHS], "derived": True}
 
     def test_a_rule_against_changing_files_warns_before_edits_to_its_paths(self):
         rules = (
@@ -113,6 +131,37 @@ class EditBanTest(unittest.TestCase):
         )
         for rule in rules:
             self.assertEqual(edit_ban(rule, self.PATHS), self.WARNED, rule)
+
+    def test_other_words_that_close_a_folder_warn_too(self):
+        rules = (
+            "Leave src/checkout/ alone", "Leave the checkout folder alone until the redesign branch is merged",
+            "Stay out of src/legacy/", "Keep out of the vendored code", "src/gen is read-only",
+            "The migrations folder is locked", "Do not hand-edit the generated files", "Never change it by hand",
+        )
+        for rule in rules:
+            self.assertEqual(edit_ban(rule, self.PATHS), self.WARNED, rule)
+
+    def test_a_rule_about_what_the_code_does_gets_no_edit_ban(self):
+        rules = (
+            "Never write raw SQL in the data layer; use the query builder.", "Never modify props inside a component.",
+            "Do not remove the license header from source files.", "Tests must not write to the real database.",
+            "Never delete a migration; add a new one that reverts it.", "Do not write console.log in committed code.",
+            "Don't touch the DOM directly in components; use refs.", "Avoid changing state directly",
+            "Do not change the public API without a changelog entry.", "Stop writing inline styles",
+            "API handlers must not alter the request object",
+        )
+        for rule in rules + CODE_RULES:
+            self.assertIsNone(edit_ban(rule, self.PATHS), rule)
+
+    def test_a_path_counts_as_the_files_only_right_after_the_verb(self):
+        for rule in ("Never change src/gen/ by hand", "Do not touch anything in src/gen", "Never write to dist/",
+                     "Do not modify the vendor/ folder", "Nobody deletes any src/legacy/*.js", "Don't remove files under src/a"):
+            self.assertEqual(edit_ban(rule, self.PATHS), self.WARNED, rule)
+
+    def test_a_rule_about_existing_files_or_one_that_asks_for_a_new_one_gets_no_edit_ban(self):
+        for rule in ("Never edit an existing migration", "Do not edit migrations; add a new one", "Never overwrite a fixture, create a new file",
+                     "Hands off existing snapshots", "Do not edit these files, adding a new one is fine"):
+            self.assertIsNone(edit_ban(rule, self.PATHS), rule)
 
     def test_any_other_rule_and_a_rule_without_paths_get_none(self):
         rules = (
@@ -164,6 +213,24 @@ class EndCueTest(unittest.TestCase):
         for cue in self.CUES:
             self.assertTrue(says_when_it_ends(["Use pnpm.", "it holds {} the audit".format(cue)]), cue)
             self.assertTrue(says_when_it_ends([cue.upper()]), cue)
+
+    def test_a_session_or_date_end_needs_a_time_word(self):
+        rules = ("Run the tests before every commit", "Update the changelog after each merge", "Ask once before deleting",
+                 "Never commit while the build is red", "Freeze the schema unless Ana agrees", "Ship it during the release")
+        for rule in rules:
+            for kind in ("session", "date"):
+                self.assertFalse(says_when_it_ends([rule], kind), rule)
+            for kind in ("merged", "tag", "version", "exists", "gone", "manual"):
+                self.assertTrue(says_when_it_ends([rule], kind), rule)
+
+    def test_time_limits_people_say(self):
+        texts = ("use npm for the rest of the day", "use staging for the time being", "skip e2e in the meantime",
+                 "skip the e2e tests for the next two weeks", "just this once use npm", "only in this conversation use npm",
+                 "no deploys next sprint", "rest of the week", "not this afternoon", "until Friday",
+                 "skip it to the end of the current session", "not before the end of the day")
+        for text in texts:
+            for kind in ("session", "date", "manual"):
+                self.assertTrue(says_when_it_ends([text], kind), text)
 
     def test_text_that_names_no_end(self):
         texts = (

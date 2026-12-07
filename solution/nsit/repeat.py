@@ -30,7 +30,8 @@ def merge_repeat(existing: dict, item: dict, fields: Dict[str, List[str]], said_
     Said again (another session, or same:) never rewrites what was agreed first: the rule text, why and source
     stay, and a project-wide rule stays project-wide. What was given this time goes into the history entry.
     A correction in the same session overwrites. Scopes of a scoped rule and forbid entries add up.
-    A rule that had to be said again is no longer only warned about: remind becomes block.
+    A rule that had to be said again is no longer only warned about: remind becomes block, unless the ban was only
+    derived from the wording of the rule, which a forbid line alone turns into a block.
     """
     before = copy.deepcopy(existing)
     project_wide = scope_of(existing) == "project"
@@ -44,8 +45,9 @@ def merge_repeat(existing: dict, item: dict, fields: Dict[str, List[str]], said_
         if not _same(new, _get(existing, place)):
             _put(existing, place, copy.deepcopy(new))
     _merge_enforce(existing, item, fields)
-    if said_again and not fields.get("enforce") and (existing.get("enforce") or {}).get("mode") == "remind":
-        existing["enforce"]["mode"] = "block"
+    enforce = existing.get("enforce") or {}
+    if said_again and not fields.get("enforce") and enforce.get("mode") == "remind" and not enforce.get("derived"):
+        enforce["mode"] = "block"
     if existing == before and not said_again:
         return False
     entry: Dict[str, Any] = {"when": ctx.timestamp, "event": "updated", "session": ctx.session_id}
@@ -76,12 +78,19 @@ def _given(existing: dict, item: dict, fields: Dict[str, List[str]], project_wid
 
 
 def _merge_enforce(existing: dict, item: dict, fields: Dict[str, List[str]]) -> None:
-    if not (fields.get("forbid") or fields.get("enforce")):
-        return
+    """A forbid line adds to the forbid entries that were given and replaces a derived ban, which then blocks.
+
+    An enforce line alone changes the mode of a ban that was given; a derived ban only changes with a forbid line.
+    """
     old = existing.get("enforce") or {}
-    forbid = list(old.get("forbid") or [])
-    forbid += [entry for entry in (item.get("enforce") or {}).get("forbid") or [] if entry not in forbid]
-    mode = " ".join(fields["enforce"]).strip().lower() if fields.get("enforce") else old.get("mode", "block")
+    derived = bool(old.get("derived"))
+    given = (item.get("enforce") or {}).get("forbid") or [] if fields.get("forbid") else []
+    if not given and (derived or not fields.get("enforce")):
+        return
+    forbid = [] if derived else list(old.get("forbid") or [])
+    forbid += [entry for entry in given if entry not in forbid]
+    kept_mode = "block" if derived else old.get("mode", "block")
+    mode = " ".join(fields["enforce"]).strip().lower() if fields.get("enforce") else kept_mode
     existing["enforce"] = {"mode": mode, "forbid": forbid} if forbid else None
 
 

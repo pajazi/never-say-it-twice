@@ -3,7 +3,7 @@ from __future__ import annotations
 import re
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Tuple
 
-from .conditions import parse_forbid, parse_until
+from .conditions import inside_project, parse_forbid, parse_until
 from .context import Context
 from .errors import InputError
 from .fields import normalize_glob, split_all, split_list, unwrap
@@ -14,6 +14,8 @@ KINDS = ("rule", "lesson")
 ENFORCE_MODES = ("remind", "block")
 DEFAULT_WHO = {"rule": "the user", "lesson": "Claude"}
 DEFAULT_HOW = {"rule": "said in chat", "lesson": "learned from a failed command"}
+FOUND_HOW = "found in the instruction files"
+OWN_HOW = frozenset(DEFAULT_HOW.values()) | {FOUND_HOW}
 RULE_LIMIT, WHY_LIMIT, QUOTE_LIMIT = 300, 400, 500
 SCOPES = ("paths", "commands", "tasks")
 FREE_FIELDS = ("rule", "why", "who", "when", "how", "quote", "topic")
@@ -35,6 +37,8 @@ _CONTRACTIONS = (
     (re.compile(r"\b(do|does|should|must)nt\b"), r"\1 not"),
     (re.compile(r"n['\u2019]t\b"), " not"),
 )
+_CLAUSE_END = re.compile(r"[,;:!?()]|\.(?!\w)|\b(?:and|but|instead|rather)\b")
+DAY = re.compile(r"\d{4}-\d{2}-\d{2}")
 _ID = re.compile(r"\b[RL]\d+\b", re.IGNORECASE)
 Slot = Tuple[Any, Any, str]
 
@@ -56,9 +60,10 @@ def build_item(fields: Dict[str, List[str]], ctx: Context, item_id: str) -> dict
         errors.append("why: {} characters is too long; keep it under {}".format(len(why), WHY_LIMIT))
     if mode not in ENFORCE_MODES:
         errors.append("enforce: use remind or block")
-    until = _collect(errors, parse_until, _text(fields, "until"))
+    root = ctx.root.as_posix()
+    until = _collect(errors, lambda text: inside_project(parse_until(text), root), _text(fields, "until"))
     forbid = _collect(errors, parse_forbid, fields.get("forbid", []))
-    paths = _collect(errors, lambda values: _paths(values, ctx.root.as_posix()), fields.get("paths", []))
+    paths = _collect(errors, lambda values: _paths(values, root), fields.get("paths", []))
     if errors:
         raise InputError(errors)
     commands = _unique(" ".join(unwrap(entry).split()) for entry in split_all(fields.get("commands", [])))
@@ -97,9 +102,18 @@ def scope_of(item: dict) -> str:
     return "project"
 
 
+def in_rules_file(item: dict) -> bool:
+    """Whether an item is kept in the rules file of its paths, which Claude Code loads only for those paths.
+
+    One about a command or a task as well has to be seen before that command runs, so it stays in CLAUDE.md.
+    """
+    applies = item.get("applies_to") or {}
+    return bool(applies.get("paths")) and not (applies.get("commands") or applies.get("tasks"))
+
+
 def placement(item: dict, claude_md: str = "CLAUDE.md") -> str:
-    """Only an item with paths leaves CLAUDE.md, for the rules file of its paths."""
-    if scope_of(item) != "paths":
+    """Only an item limited to paths leaves CLAUDE.md, for the rules file of its paths."""
+    if not in_rules_file(item):
         return claude_md
     return "{}/{}.md".format(RULES_DIR, group_slug(item["applies_to"]["paths"]))
 
@@ -137,13 +151,18 @@ def content(text: str) -> List[str]:
 
 
 def same_rule(a: str, b: str) -> bool:
+    """The same words, or a ban on the same thing in another word order: "never push to main directly"."""
     if normalize_rule(a) == normalize_rule(b):
         return True
-    return content(a) == content(b) and NEGATIONS.intersection(tokens(a)) == NEGATIONS.intersection(tokens(b))
+    if _negated(a) != _negated(b):
+        return False
+    return content(a) == content(b) or (
+        _negated(a) and sorted(content(a)) == sorted(content(b)) and _banned(a) == _banned(b)
+    )
 
 
 def changed_rule(a: str, b: str) -> bool:
-    """The same content words in another order or with another negation: "use tabs, not spaces" after the opposite."""
+    """The same content words in another order, or negated in one only: "use tabs, not spaces" after the opposite."""
     words = sorted(content(a))
     return bool(words) and words == sorted(content(b)) and not same_rule(a, b)
 
@@ -162,17 +181,37 @@ def id_order(item_id: str) -> Tuple[int, int, str]:
     return {"R": 0, "L": 1}.get(prefix, 2), int(match.group(2)), prefix
 
 
+def _negated(text: str) -> bool:
+    """Never, do not, avoid and no all ban: which of them a rule uses does not make it another rule."""
+    return not NEGATIONS.isdisjoint(tokens(text))
+
+
+def _banned(text: str) -> List[List[str]]:
+    """What each negation bans: the words that follow it in its clause, in any order.
+
+    "Use tabs, not spaces" bans spaces and the opposite rule bans tabs, while "never push to main directly" and
+    "never push directly to main" ban the same.
+    """
+    banned = []
+    for clause in _CLAUSE_END.split(text.lower()):
+        words = tokens(clause)
+        first = next((index for index, word in enumerate(words) if word in NEGATIONS), len(words))
+        if first < len(words):
+            banned.append(sorted(word for word in words[first + 1:] if word not in FILLER and word not in NEGATIONS))
+    return sorted(banned)
+
+
 def _written(item: dict) -> Iterator[Slot]:
     """(holder, key, field) of every text a person wrote: field names match text and is "" for free text.
 
     The words of a session condition are the plugin's own, like every value that is not listed here.
     """
     yield from _strings(item, ("rule", "why", "topic"))
-    yield from _strings(item.get("source"), ("who", "quote"))
+    yield from _strings(item.get("source"), ("who", "quote") + _typed(item.get("source")))
     yield from _strings(item.get("ended"), ("why", "by"))
     for entry in item.get("history") or []:
         said = entry.get("source") if isinstance(entry, dict) else None
-        yield from _strings(said, ("who", "quote", "why"))
+        yield from _strings(said, ("who", "quote", "why") + _typed(said))
         for scope in SCOPES:
             yield from _entries_of(said, scope)
     for scope in SCOPES:
@@ -181,6 +220,12 @@ def _written(item: dict) -> Iterator[Slot]:
         yield from _strings(item.get("until"), ("value", "text"), "until")
     for forbid in (item.get("enforce") or {}).get("forbid") or []:
         yield from _strings(forbid, ("pattern",), "forbid")
+
+
+def _typed(source: Any) -> Tuple[str, ...]:
+    """Those of how and when that a person typed: the plugin's own how and a plain day are not."""
+    how, when = (str(source.get(key) or "") for key in ("how", "when")) if isinstance(source, dict) else ("", "")
+    return (() if how in OWN_HOW else ("how",)) + (() if DAY.fullmatch(when) else ("when",))
 
 
 def _strings(holder: Any, keys: Iterable[Any], field: str = "") -> Iterator[Slot]:

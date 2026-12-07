@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from nsit.command import ON_ITS_OWN, OPERATORS, CommandError, NsitCall, parse_bash
+from nsit.command import ON_ITS_OWN, OPERATORS, CommandError, NsitCall, parse_bash, text_blocks
 
 HEREDOC = "nsit remember <<'EOF'\nrule: Use pnpm: npm breaks the lockfile\nwhy: $HOME and `date` stay as typed\nEOF"
 BODY = "rule: Use pnpm: npm breaks the lockfile\nwhy: $HOME and `date` stay as typed\n"
@@ -117,3 +117,48 @@ class ParseBashTest(unittest.TestCase):
         with self.assertRaises(CommandError) as caught:
             parse_bash("cd private-folder && nsit list")
         self.assertNotIn("private-folder", str(caught.exception))
+
+
+class TextBlocksTest(unittest.TestCase):
+    FENCE = "`" * 3
+    MARKED = HEREDOC.replace("nsit remember", "nsit remember --text")
+    OTHER = "nsit remember --text <<'END'\nrule: Tag every release\nwhy: the changelog needs it\nEND"
+
+    def test_a_marked_block_that_ends_the_text_is_found_plain_or_fenced(self):
+        fenced = "\n".join(["I recorded it:", "", self.FENCE + "bash", self.MARKED, self.FENCE, "", ""])
+        for text in ("Noted.\n\n" + self.MARKED, fenced, fenced.replace("\n", "\r\n"), self.MARKED + "\n~~~\n  \n"):
+            self.assertEqual(text_blocks(text), [self.MARKED], text)
+        self.assertEqual(parse_bash(self.MARKED), NsitCall(argv=("remember", "--text"), stdin=BODY))
+
+    def test_several_blocks_at_the_end_are_all_found_in_their_order(self):
+        between = "\n" + self.FENCE + "\n\n" + self.FENCE + "sh\n"
+        text = "Both recorded.\n" + self.FENCE + "\n" + self.MARKED + between + self.OTHER + "\n" + self.FENCE
+        self.assertEqual(text_blocks(text), [self.MARKED, self.OTHER])
+        self.assertEqual(text_blocks(self.MARKED + "\nand\n" + self.OTHER), [self.OTHER])
+
+    def test_a_block_that_does_not_end_the_text_is_an_example_or_an_offer(self):
+        for after in ("Shall I?", "Nothing was recorded.", "nsit list", self.FENCE + "\nJust say so.", HEREDOC):
+            self.assertEqual(text_blocks(self.MARKED + "\n" + after), [], after)
+
+    def test_only_the_marked_form_counts(self):
+        not_marked = (
+            HEREDOC, "nsit end R1 it shipped", "nsit remember --text", "$ " + self.MARKED, "- " + self.MARKED,
+            self.MARKED.replace("<<'EOF'", "<<EOF"), self.MARKED.replace("--text", "--text --now"),
+            self.MARKED.replace("nsit remember", "nsit  remember"), self.MARKED.replace("--text ", ""), "",
+            "Write it as `nsit remember --text <<'EOF' ... EOF`.", self.MARKED.replace("<<'EOF'", "<<'EOF' 2>&1"),
+        )
+        for text in not_marked:
+            self.assertEqual(text_blocks(text), [], text)
+        indented = "\n".join("    " + line for line in self.MARKED.split("\n"))
+        self.assertEqual(text_blocks(indented), [indented])
+        self.assertEqual(parse_bash(indented).stdin, "    " + BODY.replace("\n", "\n    ", 1))
+
+    def test_what_stands_in_the_body_is_not_read_as_a_block_or_as_other_text(self):
+        body = self.MARKED.replace("why:", "nsit remember --text <<'X'\nShall I?\nwhy:")
+        self.assertEqual(text_blocks("Noted.\n" + body), [body])
+
+    def test_a_heredoc_that_is_never_closed_runs_to_the_end_and_fails_as_one(self):
+        text = "nsit remember --text <<'EOF'\nrule: Use pnpm\n" + self.FENCE + "\nDone."
+        self.assertEqual(text_blocks("Noted.\n" + text), [text])
+        with self.assertRaises(CommandError):
+            parse_bash(text)

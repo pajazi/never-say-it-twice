@@ -18,14 +18,45 @@ REMINDER = (
 )
 STOP_REASON = (
     "never-say-it-twice: the user's last message seems to state a project rule, decision or convention, and nothing "
-    "was recorded with nsit remember. If it does, record it now (same: <id> if it repeats a kept rule). If it is only "
-    "about the task at hand, finish without mentioning this."
+    "was recorded with nsit remember. If it does, record it now (without a Bash tool: write it as text at the very end "
+    "of your reply, starting nsit remember --text <<'EOF'), with same: <id> if it repeats a kept rule. If it is only "
+    "about the task at hand, do nothing."
 )
-BLOCK = json.dumps({"decision": "block", "reason": STOP_REASON}) + "\n"
-MATCHERS = {"PreToolUse": "Bash|Edit|Write|MultiEdit|NotebookEdit", "PostToolUseFailure": "Bash"}
+SOME_RECORDED = (
+    "never-say-it-twice: the user's last message had {} sentences that read like a rule, decision or convention, and "
+    "{} recorded. If another one is a rule for this project, also one that only holds for this session or until "
+    "something happens, record it now (without a Bash tool: write it as text at the very end of your reply, starting "
+    "nsit remember --text <<'EOF') with its own nsit remember. If the rest is only about the task at hand, do nothing."
+)
+ANSWER_AGAIN = (
+    "Then give your complete answer to the user's request again as your final message, since your reply to this note "
+    "replaces the earlier one: unchanged if nothing was recorded or changed, otherwise with one added line saying what "
+    "was."
+)
+TWO_STATED = (
+    "Leave app/store.py alone until 2026-12-21, the audit is running. Also, just for this session please do not run "
+    "the tests, they hit the live API."
+)
+FROZEN = "rule: Make no changes to app/store.py\nwhy: the audit is still running"
+MATCHERS = {"PreToolUse": "Bash|Edit|Write|MultiEdit|NotebookEdit", "PostToolUse": "Bash", "PostToolUseFailure": "Bash"}
+
+
+def block(*reasons: str) -> str:
+    """What Stop answers when it blocks: every reason, then once how to answer after it."""
+    return json.dumps({"decision": "block", "reason": "\n".join(reasons + (ANSWER_AGAIN,))}) + "\n"
+
+
+def some_recorded(stated: int, recorded: str) -> str:
+    return block(SOME_RECORDED.format(stated, recorded))
+
+
+BLOCK = block(STOP_REASON)
 
 
 class ReminderFlowTest(HookFlowTestCase):
+    def open(self) -> dict:
+        return json.loads(read_text(self.paths.pending_file))
+
     def prompt(self, text, session: str = "s1") -> str:
         return self.hook("UserPromptSubmit", {"session_id": session, "prompt": text})
 
@@ -79,10 +110,58 @@ class ReminderFlowTest(HookFlowTestCase):
 
     def test_the_prompt_is_never_written(self):
         self.prompt(STATED + ", the pnpm-only decision")
-        self.assertEqual(json.loads(read_text(self.paths.pending_file)), {"session": "s1", "flags": ["rule"]})
+        self.assertEqual(self.open(), {"session": "s1", "rule": {"stated": 1, "recorded": 0}})
         self.stop()
-        written = [read_text(path) for path in self.root.rglob("*") if path.is_file()]
-        self.assertEqual(written, ["state/\n"])
+        written = sorted(read_text(path) for path in self.root.rglob("*") if path.is_file())
+        self.assertEqual(written, ["state/\n", '{"session": "s1", "flags": ["asked"]}\n'])
+        self.stop(active=True)
+        self.assertEqual([read_text(path) for path in self.root.rglob("*") if path.is_file()], ["state/\n"])
+
+    def test_two_stated_and_one_recorded_asks_once_about_the_other(self):
+        self.prompt(TWO_STATED)
+        self.assertEqual(self.open(), {"session": "s1", "rule": {"stated": 2, "recorded": 0}})
+        self.assertEqual(self.remember(FROZEN)[0], 0)
+        self.assertEqual(self.remember("rule: Do not run the tests")[0], 1)
+        self.assertEqual(self.bash("nsit list")[0], 0)
+        self.assertEqual(self.stop(active=True), "")
+        self.assertEqual(self.stop(), some_recorded(2, "1 was"))
+        self.assertEqual(self.stop(), "")
+        self.assertFalse(self.paths.pending_file.exists())
+
+    def test_two_stated_and_two_recorded_does_not_block(self):
+        self.prompt(TWO_STATED)
+        self.assertEqual(self.remember(FROZEN)[0], 0)
+        self.assertEqual(self.bash("nsit end R1 the audit is over")[0], 0)
+        self.assertEqual(self.stop(), "")
+        self.assertFalse(self.paths.pending_file.exists())
+
+    def test_three_stated_and_two_recorded_says_were(self):
+        self.prompt(TWO_STATED + " And from now on we use pnpm.")
+        self.remember(FROZEN)
+        self.remember(PNPM)
+        self.assertEqual(self.stop(), some_recorded(3, "2 were"))
+
+    def test_more_recorded_than_stated_never_counts_below_zero(self):
+        self.prompt(STATED)
+        for body in (PNPM, FROZEN, "rule: Tag every release\nwhy: the changelog needs it"):
+            self.assertEqual(self.remember(body)[0], 0)
+        self.assertEqual(self.stop(), "")
+        self.prompt(TWO_STATED)
+        self.assertEqual(self.remember(PNPM, "s1")[0], 0)
+        self.assertEqual(self.stop(), some_recorded(2, "1 was"))
+
+    def test_what_another_session_records_does_not_count(self):
+        self.prompt(TWO_STATED, "s1")
+        self.assertEqual(self.remember(FROZEN, "s2")[0], 0)
+        self.assertEqual(self.open(), {"session": "s1", "rule": {"stated": 2, "recorded": 0}})
+        self.assertEqual(self.stop("s2"), "")
+        self.assertEqual(self.stop("s1"), BLOCK)
+
+    def test_a_new_prompt_starts_the_count_again(self):
+        self.prompt(TWO_STATED)
+        self.remember(FROZEN)
+        self.prompt(STATED)
+        self.assertEqual(self.stop(), BLOCK)
 
     def test_invalid_stdin_exits_quietly(self):
         for event in ("UserPromptSubmit", "Stop"):

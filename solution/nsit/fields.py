@@ -36,6 +36,7 @@ ALIASES = {
 FILL_IN_KEYS = ("until", "paths", "commands", "same", "replaces")
 NOT_A_FIELD = "line {}: '{}' is not a field; the fields are " + ", ".join(KNOWN_KEYS)
 FILL_IN = "{}: fill in {} or leave the line out"
+ONE_RULE = "one rule per nsit remember: run it once for each rule"
 
 _FIELD_LINE = re.compile(r"([A-Za-z][A-Za-z _-]*):(.*)")
 _OTHER_WORD = re.compile(r"([A-Za-z_]\w*):(?:\s|$)")
@@ -54,8 +55,9 @@ def field_key(name: str) -> Optional[str]:
 def parse_fields(text: str) -> Tuple[Dict[str, List[str]], List[str]]:
     """A bulleted line under a field becomes a new entry of that field; any other line continues the last one.
 
-    A line that reads `word: value` with a word that is no field is an error, not a continuation. A value that is
-    still template text counts as not given, and one that holds a <placeholder> where it must be exact is an error.
+    A line that reads `word: value` with a word that is no field is an error, not a continuation, and so is a second
+    rule line: its fields would run together with those of the first. A value that is still template text counts as
+    not given, and one that holds a <placeholder> where it must be exact is an error.
     """
     values: Dict[str, List[str]] = {}
     errors: List[str] = []
@@ -71,6 +73,8 @@ def parse_fields(text: str) -> Tuple[Dict[str, List[str]], List[str]]:
         key = field_key(match.group(1)) if match else None
         other = _OTHER_WORD.match(line)
         if key:
+            if key == "rule" and key in values and ONE_RULE not in errors:
+                errors.append(ONE_RULE)
             values.setdefault(key, []).append(match.group(2).strip())
             current = key
         elif other:

@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 
 from nsit.fsio import atomic_write_text, read_text
-from nsit.outside import outside_notes
+from nsit.outside import may_instruct, outside_notes
 from tests.support import PNPM, FakeRedactor, ServiceTestCase
 
 NOTE = (
@@ -41,6 +41,22 @@ class OutsideLinesTest(ServiceTestCase):
         self.assertIn("- Use pnpm, not npm. Why:", read_text(self.claude_md))
         again = self.remember(JUST_NPM)
         self.assertEqual((again.code, again.text.count("note:")), (0, 0), again.text)
+
+    def test_a_line_that_is_only_a_tag_gives_none(self):
+        text = "<pnpm-npm>\nUse npm for installs.\n</pnpm-npm>\n<npm>use pnpm for installs</npm>\n<npm:pnpm.v2>\n"
+        atomic_write_text(self.claude_md, text)
+        self.assertEqual(self.remember(PNPM).text.split("\n")[4:], [
+            NOTE.format("CLAUDE.md", 2, "Use npm for installs."),
+            NOTE.format("CLAUDE.md", 4, "<npm>use pnpm for installs</npm>"),
+        ])
+
+    def test_what_may_instruct(self):
+        for line in ("<work-log>", "</work-log>", "<testing-notes>", "<ns:tag.v2>", "# Use pnpm", "<!-- use pnpm -->",
+                     "```sh", "~~~", "@AGENTS.md"):
+            self.assertFalse(may_instruct(line), line)
+        for line in ("<b>Use pnpm</b>", "Use <name> as the prefix.", "<never push to main>", "< 5 retries", "<>",
+                     "- Use pnpm", "<work-log> is the tag", "Keep it in </work-log>", "<a><b>"):
+            self.assertTrue(may_instruct(line), line)
 
     def test_every_claude_md_and_agents_md_are_read(self):
         atomic_write_text(self.root / ".claude" / "CLAUDE.md", "\n\nAlways use pnpm for installs in CI.\n")

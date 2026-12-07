@@ -59,6 +59,36 @@ class LostRecordTest(SyncTestCase):
         self.assertEqual(read_text(self.claude_md), claude_section([self.new], carried=[clean]) + "\n")
         self.assertEqual(self.files.sync([self.new], [self.wide, self.second]), [])
 
+    def test_a_rules_file_no_item_needs_keeps_such_a_line_without_what_reads_as_a_secret(self):
+        leaky = "- Test against {} first. Why: {} broke once. [R9]".format(FakeRedactor.MARKER, FakeRedactor.MARKER)
+        before = read_text(self.rules_path)
+        self.write(self.rules_path, before + leaky + "\n" + leaky + "\n")
+        kept = [self.wide, self.second]
+        self.assertEqual(self.files.sync(kept, [self.scoped]), [RULES + "src-pages-checkout.md"])
+        clean = "- Test against [redacted] first. Why: [redacted] broke once. [R9]\n"
+        self.assertEqual(read_text(self.rules_path), before + clean + clean)
+        self.assertEqual(self.files.written_back(kept, [self.scoped]), [])
+        self.assertEqual(self.files.sync(kept, [self.scoped, make_item("R9")]), [RULES + "src-pages-checkout.md"])
+        self.assertFalse(self.rules_path.exists())
+
+    def test_without_any_record_both_kinds_of_file_lose_what_reads_as_a_secret(self):
+        leaky = "- Rotate {} weekly. Why: it leaked. [R9]".format(FakeRedactor.MARKER)
+        self.write(self.claude_md, read_text(self.claude_md).replace(SECTION_END, leaky + "\n" + SECTION_END))
+        self.write(self.rules_path, read_text(self.rules_path) + leaky.replace("R9", "R8") + "\n")
+        self.assertEqual(self.files.sync([]), [RULES + "src-pages-checkout.md", "CLAUDE.md"])
+        clean = "- Rotate [redacted] weekly. Why: it leaked. [R9]"
+        carried = [item_line(self.wide), item_line(self.second), clean]
+        self.assertEqual(read_text(self.claude_md), claude_section([], carried=carried) + "\n")
+        scoped = rules_file(["src/pages/checkout/**"], [self.scoped])
+        self.assertEqual(read_text(self.rules_path), scoped + clean.replace("R9", "R8") + "\n")
+        self.assertEqual(self.files.sync([]), [])
+
+    def test_a_rules_file_no_item_needs_is_left_as_it_is_while_no_line_reads_as_a_secret(self):
+        odd = "-   Tabs,\tnot spaces.  Because: Ana said so  [R9]\r\n"
+        text = self.write(self.rules_path, read_text(self.rules_path) + odd)
+        self.assertEqual(self.files.sync([self.wide, self.second], [self.scoped]), [])
+        self.assertEqual(read_text(self.rules_path), text)
+
     def test_lines_from_a_block_in_the_other_claude_md_move_along(self):
         dot_claude_md = self.root / ".claude" / "CLAUDE.md"
         self.write(dot_claude_md, "# Team\n\n" + claude_section([make_item("R8", rule="Use tabs.")]) + "\n")

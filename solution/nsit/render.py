@@ -74,7 +74,8 @@ def enforced_text(item: dict) -> str:
 
 
 def item_line(item: dict) -> str:
-    parts = [sentence(item.get("rule")), "Why: " + sentence(item.get("why")), sentence("Applies to: " + where_text(item))]
+    where = sentence("Applies to: " + where_text(item))
+    parts = [sentence(item.get("rule")), "Why: " + sentence(item.get("why")), where]
     if item.get("until"):
         parts.append(sentence("Until: " + until_phrase(item)))
     if enforced_text(item):

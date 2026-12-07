@@ -19,6 +19,8 @@ _HEREDOC = r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^'\n]+)'|\"([^\"\n]+)\"|\\?([A-Za-z_][
 _HEREDOC_AT_END = re.compile(_HEREDOC + r"(?:" + _STDERR_TO_STDOUT + r"|[ \t]*$)")
 _HEREDOC_ANYWHERE = re.compile(_HEREDOC)
 _PREFIX = re.compile(r"time|[A-Za-z_]\w*=.*", re.S)
+_TEXT_BLOCK = re.compile(r"\s*nsit remember --text <<'([^'\n]+)'\s*")
+_FENCE = re.compile(r"\s*(?:`{3,}|~{3,})[\w+-]*\s*")
 
 
 @dataclass(frozen=True)
@@ -51,6 +53,28 @@ def parse_bash(command: str) -> Optional[NsitCall]:
     else:
         stdin = ""
     return NsitCall(argv=tuple(_tokens(re.sub(_STDERR_TO_STDOUT, "", first))[1:]), stdin=stdin)
+
+
+def text_blocks(text: str) -> List[str]:
+    """The nsit remember --text blocks that end a text: after them come only blank lines and code fence lines.
+
+    A block written anywhere else is an example or an offer and is never returned, and neither is any other nsit
+    call. A heredoc that is never closed runs to the end of the text, so parse_bash says what is wrong with it.
+    """
+    lines = text.replace("\r\n", "\n").split("\n")
+    blocks: List[str] = []
+    index = 0
+    while index < len(lines):
+        first = _TEXT_BLOCK.fullmatch(lines[index])
+        end = index + 1
+        if first:
+            closing = (at for at in range(end, len(lines)) if _matches_end(lines[at], first.group(1), False))
+            end = next(closing, len(lines) - 1) + 1
+            blocks.append("\n".join(lines[index:end]))
+        elif lines[index].strip() and not _FENCE.fullmatch(lines[index]):
+            blocks = []
+        index = end
+    return blocks
 
 
 def _without_leading_comments(command: str) -> str:

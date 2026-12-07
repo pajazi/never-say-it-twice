@@ -1,48 +1,33 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Callable, ContextManager, List, Optional, Sequence
 
+from .adopt import adopted
 from .conditions import ENFORCE_ALONE
 from .context import Context
+from .errorlog import log_error
 from .errors import InputError, SecretBlocked, StoreError
-from .expiry import ended_reason
-from .fields import split_all
 from .fsio import locked
-from .gitinfo import GitInfo
 from .globs import missing_paths
 from .instructions import InstructionFiles
 from .intake import read_item
 from .memory import Memory
-from .model import first_id, redact_written
+from .model import first_id, redact_written, written_texts
+from .named import Fields, kept, leave_out, named_ids, replaced_ids
 from .outside import outside_notes
 from .paths import Paths, ensure_gitignore
-from .render import enforced_text, list_text, sentence, until_phrase, where_text
-from .repeat import merge_repeat, sessions
+from .pending import Reminded
+from .render import list_text, sentence
+from .repeat import merge_repeat
+from .results import (
+    ALSO_SHOWS, DEFAULT_BY, ENDED_NOTE, LOOKS_LIKE, MANUAL_END, NO_BRANCH, NOT_THERE, SECRET_MESSAGE, Result,
+    confirmation, failure, not_replaced,
+)
 from .secrets import Redactor
 from .store import Store
+from .upkeep import end_what_is_over, note_branch, redact_again, unknown_branch
 
-SECRET_MESSAGE = "not saved, it still looks like it contains a secret ({}). Remove it and try again."
-NOW_A_SECRET = "its {} now matches a secret; record it again without that part"
-NO_SAME = "same: there is no active item {}; nsit list shows the ids"
-LOOKS_LIKE = (
-    "this looks like {0}: {1} Nothing was saved. If it says that rule again, run this again with the line same: {0};"
-    " if it changes that rule, with replaces: {0}; if it is another rule, with new: yes"
-)
-NOT_THERE = "note: nothing in this project is at {} yet; if that is the wrong place, record it again with replaces: {}"
-ALSO_SHOWS = "{} also shows {}: no record in memory.json, kept as they are."
-PLUGIN = "never-say-it-twice"
-DEFAULT_BY = "the user"
-
-
-@dataclass(frozen=True)
-class Result:
-    code: int
-    text: str
-
-
-def failure(*messages: str) -> Result:
-    return Result(1, "\n".join("nsit: " + message for message in messages))
+CLEANING = "cleaning"
 
 
 class MemoryService:
@@ -52,6 +37,7 @@ class MemoryService:
         self.files = files
         self.redactor = redactor
         self.notes: List[str] = []
+        self.ended: List[dict] = []
 
     @classmethod
     def for_context(cls, ctx: Context) -> MemoryService:
@@ -69,26 +55,35 @@ class MemoryService:
         return self._guarded(self._list, show_all)
 
     def expire(self) -> List[dict]:
-        """Ends the active items whose end condition is met and returns them; never raises.
+        """Ends the active items whose end condition is met or whose match text is a secret today; never raises.
 
-        Without memory.json or an active item that has an until, nothing is locked or written.
+        Returns them. Every kept text that names a secret today is redacted on the way. Without memory.json, or
+        with neither an until nor such a text in it, nothing is locked or written.
         """
+        self.ended = []
         try:
-            if not self.store.paths.memory_file.exists() or not _can_end(self.store.load()):
+            if not self.store.paths.memory_file.exists() or not self._needs_upkeep(self.store.load()):
                 return []
             with self._locked():
-                return self._expire(self._load())
+                memory = self._load()
+                over, noted = end_what_is_over(memory, self.ctx)
+                if over or noted:
+                    self._commit(memory)
+                return self.ended + over
         except (StoreError, SecretBlocked, OSError):
-            return []
+            return self.ended
 
     def sync(self) -> List[str]:
-        """Writes the kept files that no longer say what memory.json holds and returns their names; never raises."""
+        """Writes the kept files that no longer say what memory.json holds; never raises.
+
+        Returns the names of those that hold rules after that, not of a file that was removed or lost its block.
+        """
         try:
-            if not self.store.paths.memory_file.exists():
+            if not self.store.paths.memory_file.exists() and not self.files.shown_ids():
                 return []
             with self._locked():
-                memory = self.store.load()
-                return self.files.sync(memory.items, memory.archive)
+                memory = self._load()
+                return self.files.written_back(memory.items, memory.archive)
         except (StoreError, SecretBlocked, OSError):
             return []
 
@@ -105,19 +100,10 @@ class MemoryService:
         except Exception:
             pass
 
-    def _expire(self, memory: Memory) -> List[dict]:
-        git = GitInfo(self.ctx.root)
-        ended: List[dict] = []
-        noted = False
-        for item in [item for item in memory.items if item.get("until")]:
-            before = dict(item["until"])
-            reason = ended_reason(item, self.ctx, git)
-            noted = noted or item["until"] != before
-            if reason and memory.get(item.get("id")) is item:
-                ended.append(memory.archive_item(item["id"], "ended", reason, self.ctx.timestamp, PLUGIN))
-        if ended or noted:
-            self._commit(memory)
-        return ended
+    def _needs_upkeep(self, memory: Memory) -> bool:
+        """Whether an item can end by itself or a kept text names a secret today; otherwise no lock is taken."""
+        written = [written_texts(entry) for entry in memory.items + memory.archive]
+        return any(item.get("until") for item in memory.items) or self.redactor.find_secret_in(written) is not None
 
     def _guarded(self, action: Callable[..., Result], *args: Any) -> Result:
         self.notes = []
@@ -136,29 +122,51 @@ class MemoryService:
         self.notes += notes
         with self._locked():
             memory = self._load()
-            existing, said_again = self._kept(memory, item, fields)
+            still_kept = self._named(memory, item, fields)
+            existing, said_again = kept(memory, item, fields, self.ctx.session_id)
             if existing is not None:
+                self.notes += not_replaced(still_kept, existing["id"])
                 return self._repeat(memory, existing, item, fields, said_again)
-            replaced = _ids(fields.get("replaces", []))
+            replaced = replaced_ids(fields)
             changed = None if replaced else memory.find_changed(item)
             close = None if replaced or changed or fields.get("new") else memory.find_close(item)
             if close is not None:
                 raise InputError([LOOKS_LIKE.format(close["id"], sentence(close.get("rule")))])
             archived = self._add(memory, item, replaced or ([changed["id"]] if changed else []))
             self._commit(memory)
+            self._brought_up(item)
+        self.notes += not_replaced(still_kept, item["id"])
         self.notes += outside_notes(self.store.paths, item["rule"], self.redactor.redact)
         return Result(0, self._confirmation("Saved " + item["id"], item, fields, archived))
 
-    def _kept(self, memory: Memory, item: dict, fields: Dict[str, List[str]]) -> Tuple[Optional[dict], bool]:
-        """The kept item this call says again or corrects, and whether it counts as said again."""
-        if fields.get("same"):
-            named = " ".join(fields["same"])
-            existing = memory.get(named)
-            if existing is None:
-                raise InputError([NO_SAME.format(named)])
-            return existing, True
-        existing = None if fields.get("replaces") else memory.find_same(item)
-        return existing, existing is not None and self.ctx.session_id not in sessions(existing)
+    def _named(self, memory: Memory, item: dict, fields: Fields) -> List[dict]:
+        """Takes on record the lines the call names by id, and returns the rules a replaces line named that stay.
+
+        A line whose id is then left out as about something else is not adopted: it stays exactly as it is shown.
+        """
+        lines = [self._adopt(memory, named) for named in named_ids(fields)]
+        still_kept, notes = leave_out(memory, item, fields)
+        self.notes += notes
+        for line in lines:
+            if line is not None and line["id"] not in named_ids(fields):
+                memory.forget(line)
+        return still_kept
+
+    def _adopt(self, memory: Memory, named: object) -> Optional[dict]:
+        """Gives memory a record of the line the kept files show under that id, when memory.json has none of it."""
+        item_id = first_id(named)
+        known = {str(entry.get("id", "")).upper() for entry in memory.items + memory.archive}
+        line = self.files.shown_lines().get(item_id) if item_id and item_id not in known else None
+        if not line:
+            return None
+        item = adopted(item_id, line, self.ctx, self.redactor.redact)
+        memory.add(item)
+        return item
+
+    def _brought_up(self, item: dict) -> None:
+        """A lesson recorded in this session is known to it: the guard brings it up from the next session on."""
+        if item.get("kind") == "lesson":
+            Reminded(self.store.paths).mark(self.ctx.session_id, item["id"])
 
     def _add(self, memory: Memory, item: dict, replaced: Sequence[str]) -> List[str]:
         item["id"] = memory.allocate_id(item["kind"], self.files.shown_ids())
@@ -168,13 +176,14 @@ class MemoryService:
             for old_id in replaced
         ]
         memory.add(item)
+        note_branch(item, self.ctx)
         return archived
 
-    def _repeat(
-        self, memory: Memory, existing: dict, item: dict, fields: Dict[str, List[str]], said_again: bool
-    ) -> Result:
+    def _repeat(self, memory: Memory, existing: dict, item: dict, fields: Fields, said_again: bool) -> Result:
         changed = merge_repeat(existing, item, fields, said_again, self.ctx)
+        note_branch(existing, self.ctx)
         self._commit(memory)
+        self._brought_up(existing)
         headline = ("Updated " if changed else "Already kept as ") + existing["id"]
         if said_again:
             headline += " (said again, {} times now)".format(existing["times_said"])
@@ -187,6 +196,7 @@ class MemoryService:
             raise InputError(["give the reason it stops applying: nsit end {} <reason>".format(item_id or "<id>")])
         with self._locked():
             memory = self._load()
+            self._adopt(memory, item_id)
             place = (memory.get(item_id) or {}).get("lives_in", "")
             who = self.redactor.redact(" ".join(by.split())) or DEFAULT_BY
             ended = memory.archive_item(item_id, "ended", reason, self.ctx.timestamp, who)
@@ -210,19 +220,20 @@ class MemoryService:
         """memory.json with the text people wrote redacted again, since a .env value may be newer than an item.
 
         When that changes the match text of an active item, the item would match nothing any more: it is ended, and
-        a note says so.
+        a note says so. What it changed is saved at once and then written to the kept files; when one of those
+        cannot be written, memory.json is clean all the same and the error is logged.
         """
         memory = self.store.load()
-        for entry in memory.archive:
-            redact_written(entry, self.redactor.redact)
-        for item in list(memory.items):
-            changed = redact_written(item, self.redactor.redact)
-            if changed:
-                why = NOW_A_SECRET.format(", ".join(changed))
-                memory.archive_item(item["id"], "ended", why, self.ctx.timestamp, PLUGIN)
-                self.notes.append("note: {} was ended: {}".format(item["id"], why))
-        if self.notes:
-            self._commit(memory)
+        ended, changed = redact_again(memory, self.redactor.redact, self.ctx.timestamp)
+        if changed:
+            self.store.save(memory)
+            self.ended += ended
+            self.notes += [ENDED_NOTE.format(item["id"], item["ended"]["why"]) for item in ended]
+            try:
+                self.files.sync(memory.items, memory.archive)
+            except StoreError as error:
+                log_error(self.ctx, CLEANING, error)
+                raise
         return memory
 
     def _commit(self, memory: Memory) -> List[str]:
@@ -230,37 +241,15 @@ class MemoryService:
         self.store.save(memory)
         return self.files.apply(changes)
 
-    def _confirmation(
-        self, headline: str, item: dict, fields: Dict[str, List[str]], replaced: Sequence[str] = ()
-    ) -> str:
+    def _confirmation(self, headline: str, item: dict, fields: Fields, replaced: Sequence[str] = ()) -> str:
         missing = missing_paths(item["applies_to"]["paths"], self.ctx.root)
         note = [NOT_THERE.format(", ".join(missing), item["id"])] if missing else []
-        if fields.get("enforce") and not item.get("enforce"):
+        enforce, until = item.get("enforce") or {}, item.get("until") or {}
+        if fields.get("enforce") and (not enforce or enforce.get("derived")):
             note.append(ENFORCE_ALONE)
+        if until.get("type") == "manual":
+            note.append(MANUAL_END.format(item["id"]))
+        branch = unknown_branch(item, self.ctx.root)
+        if branch:
+            note.append(NO_BRANCH.format(branch))
         return "\n".join([confirmation(headline, item, replaced)] + note)
-
-
-def confirmation(headline: str, item: dict, replaced: Sequence[str] = ()) -> str:
-    lines = [
-        "{}: {}".format(headline, sentence(item.get("rule"))),
-        "  why: " + sentence(item.get("why")),
-        "  applies to: " + where_text(item),
-        "  kept in: " + str(item.get("lives_in", "")),
-    ]
-    if item.get("until"):
-        lines.append("  until: " + until_phrase(item))
-    if enforced_text(item):
-        lines.append("  enforced: " + enforced_text(item))
-    if replaced:
-        lines.append("  replaces: {} (moved to the archive)".format(", ".join(replaced)))
-    return "\n".join(lines)
-
-
-def _can_end(memory: Memory) -> bool:
-    return any(item.get("until") for item in memory.items)
-
-
-def _ids(values: Sequence[str]) -> List[str]:
-    """The id in each entry of a replaces value; the entries as typed when none holds an id, for the error message."""
-    entries = split_all(values)
-    return list(dict.fromkeys(first_id(entry) for entry in entries if first_id(entry))) or entries

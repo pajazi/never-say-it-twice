@@ -16,7 +16,7 @@ COMMITS = "rule: Write commit messages in English\nwhy: the team is internationa
 LOADED = (
     "import io, json, sys; sys.path.insert(0, sys.argv[1]); before = set(sys.modules);"
     " sys.stdin = io.TextIOWrapper(io.BytesIO(sys.argv[2].encode())); from nsit.handlers import main;"
-    " main(['PreToolUse']); print(json.dumps(sorted(set(sys.modules) - before)))"
+    " main([sys.argv[3]]); print(json.dumps(sorted(set(sys.modules) - before)))"
 )
 
 
@@ -59,7 +59,7 @@ class SafetyFlowTest(HookFlowTestCase):
         atomic_write_text(self.root / ".env", "PORTAL_SIGNING_SECRET=" + folder + "\n")
         code, out, _ = self.remember(PNPM)
         self.assertEqual(code, 0)
-        note = "note: R1 was ended: its paths now matches a secret; record it again without that part\n"
+        note = "note: R1 was ended: its paths, forbid now matches a secret; record it again without that part\n"
         self.assertTrue(out.startswith("Saved R2: Use pnpm, not npm.\n") and out.endswith("\n" + note), out)
         archived = self.memory()["archive"][0]
         self.assertEqual(archived["applies_to"]["paths"], ["src/{}/**".format(REDACTED)])
@@ -125,17 +125,30 @@ class SafetyFlowTest(HookFlowTestCase):
         atomic_write_text(self.paths.memory_file, '{"items": [{"id": "R1", "rule": "Use pnpm", "applies_to": "src/"}]}')
         context = self.context("s1")
         self.assertTrue(context.startswith("never-say-it-twice: .claude/never-say-it-twice/memory.json is not a"))
-        self.assertIn("\nreplaces: <id of a kept rule this one changes, e.g. R2>\nEOF\n", context)
-        self.assertTrue(context.endswith(" record the fix the same way with a kind: lesson line."))
+        self.assertIn("\nreplaces: <only if it changes a kept rule: that rule's id; never for a line without an id>\nEOF\n", context)
+        self.assertTrue(context.endswith(" (nsit remember --text <<'EOF' ... EOF); the plugin reads it from there."))
 
-    def loaded_by(self, command: str) -> set:
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})
-        done = subprocess.run([sys.executable, "-B", "-c", LOADED, str(RUN.parents[1]), payload], capture_output=True, timeout=60)
+    def loaded_by(self, command: str, event: str = "PreToolUse", **more) -> set:
+        payload = json.dumps(dict({"tool_name": "Bash", "tool_input": {"command": command}}, **more))
+        script = [sys.executable, "-B", "-c", LOADED, str(RUN.parents[1]), payload, event]
+        done = subprocess.run(script, capture_output=True, env=self.env, timeout=60)
         self.assertEqual(done.stderr.decode("utf-8"), "")
         return set(json.loads(done.stdout.decode("utf-8").splitlines()[-1]))
 
     def test_a_command_without_nsit_loads_next_to_nothing(self):
         loaded = self.loaded_by("ls -la")
+        self.assertEqual({name for name in loaded if name.startswith("nsit")}, {"nsit", "nsit.handlers"})
+        self.assertEqual(loaded & {"dataclasses", "datetime", "typing", "shlex", "pathlib"}, set())
+
+    def test_a_kept_lesson_sends_a_command_to_the_guard_and_a_kept_rule_does_not(self):
+        self.remember(PNPM)
+        self.assertNotIn("nsit.guard", self.loaded_by("ls -la"))
+        self.remember("kind: lesson\nrule: Run pnpm install first\nwhy: node_modules was missing\ncommands: pnpm test")
+        self.assertIn("nsit.guard", self.loaded_by("ls -la"))
+
+    def test_a_command_that_ran_without_a_failure_in_its_output_loads_next_to_nothing(self):
+        response = {"stdout": "12 passed\nsrc/a.js:3: // Error: bad\n", "stderr": ""}
+        loaded = self.loaded_by("npm test 2>&1 | tail -30", "PostToolUse", tool_response=response)
         self.assertEqual({name for name in loaded if name.startswith("nsit")}, {"nsit", "nsit.handlers"})
         self.assertEqual(loaded & {"dataclasses", "datetime", "typing", "shlex", "pathlib"}, set())
 

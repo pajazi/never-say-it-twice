@@ -5,8 +5,9 @@ import unittest
 
 from nsit.fsio import atomic_write_text
 from nsit.globs import covers
-from nsit.guard import broken_rules, decide, enforced_items, segments
+from nsit.guard import broken_rules, decide, guarded_items
 from nsit.paths import Paths
+from nsit.shellwords import segments
 from tests.support import make_context, make_item, temp_root
 
 ROOT = "/project"
@@ -40,11 +41,18 @@ class SegmentsTest(unittest.TestCase):
         ])
 
     def test_what_stands_before_the_command_is_dropped_and_its_folder_too(self):
-        self.assertEqual(segments("sudo env CI=1 FORCE='a b' /usr/bin/git push"), [["git", "push"]])
+        self.assertEqual(segments("env CI=1 FORCE='a b' /usr/bin/git push"), [["git", "push"]])
         self.assertEqual(segments("CI=1"), [])
+
+    def test_a_command_behind_a_wrapper_program_is_also_a_command_of_that_program(self):
+        self.assertEqual(segments("sudo env CI=1 git push"), [["git", "push"], ["sudo", "env", "CI=1", "git", "push"]])
+        self.assertEqual(segments("time sudo rm x"), [["rm", "x"], ["time", "sudo", "rm", "x"], ["sudo", "rm", "x"]])
+        self.assertEqual(segments("env | sort"), [["env"], ["sort"]])
+        self.assertEqual(segments("sudo env > e"), [[">", "e"], ["sudo", "env", ">", "e"], ["env", ">", "e"]])
 
     def test_quoted_text_stays_one_word(self):
         self.assertEqual(segments('git commit -m "one; two && three"'), [["git", "commit", "-m", "one; two && three"]])
+        self.assertEqual(segments("sed -i '' s/a/b/ $(ls) x.js"), [["sed", "-i", "", "s/a/b/", "$", "x.js"], ["ls"]])
 
     def test_a_redirect_stays_in_its_command(self):
         self.assertEqual(segments("echo hi>out.txt"), [["echo", "hi", ">", "out.txt"]])
@@ -76,7 +84,7 @@ class RunTest(GuardTestCase):
         for command in (
             "git push", "git push origin main", "git pull --force", "npm push --force", "git --force push",
             "echo git push --force", "git commit -m 'never git push --force'", "gitx push --force", "git push --forced",
-            "git push -fu", "",
+            "git push -u", "",
         ):
             self.assertAllowed(bash(command), self.FORCE)
 
@@ -168,18 +176,18 @@ class EnforcedItemsTest(unittest.TestCase):
         plain = make_item("R2")
         ended = make_item("R3", rule="Never deploy on Friday.", forbid="run deploy")
         atomic_write_text(self.paths.memory_file, json.dumps({"items": [kept, plain], "archive": [ended]}))
-        self.assertEqual(enforced_items(self.paths), [kept])
+        self.assertEqual(guarded_items(self.paths), [kept])
         self.assertIsNone(decide(bash("deploy", str(self.root)), self.ctx))
 
     def test_a_missing_or_broken_memory_file_stops_nothing(self):
         payload = bash("git push --force", str(self.root))
-        self.assertEqual(enforced_items(self.paths), [])
+        self.assertEqual(guarded_items(self.paths), [])
         self.assertIsNone(decide(payload, self.ctx))
         broken = ("", "{ broken", "[]", "null", '{"items": 3}', '{"items": ["R1", null]}', '{"items": [{"enforce": "block"}]}',
                   '{"items": [{"enforce": {"forbid": "run git push"}}]}', '{"items": [{"enforce": {"forbid": [3, {"pattern": 4}]}}]}')
         for text in broken:
             atomic_write_text(self.paths.memory_file, text)
-            self.assertEqual(enforced_items(self.paths), [], text)
+            self.assertEqual(guarded_items(self.paths), [], text)
             self.assertIsNone(decide(payload, self.ctx), text)
         self.assertFalse(self.paths.state_dir.exists())
 

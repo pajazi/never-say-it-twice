@@ -24,10 +24,6 @@ ENDED = (
     " the dev server this session): the session it was for is over. R5 (Do not touch dist/ by hand): dist/app.js exists."
 )
 MANUAL = "The plugin cannot check when these end; once it has happened, run nsit end <id> <reason>: R3 (the audit is over)."
-MISSING = (
-    "The paths of these no longer exist; end them, or record them again with the new path and replaces: <id>: R4"
-    " (src/pages/checkout/**)."
-)
 JUST_ENDED = (
     "never-say-it-twice: these rules just ended and no longer apply: R1 (Do not start the dev server this session): the"
     " session it was for is over."
@@ -43,7 +39,7 @@ class SessionStartExpiryTest(HookFlowTestCase):
         self.assertEqual(self.context("s1"), "\n".join([KEEPS.format("5 rules", 4), MANUAL, PROTOCOL]))
         shutil.rmtree(self.root / "src")
         atomic_write_text(self.root / "dist" / "app.js", "")
-        after = [KEEPS.format("3 rules", 2), ENDED, MANUAL, MISSING, PROTOCOL]
+        after = [KEEPS.format("3 rules", 2), ENDED, MANUAL, PROTOCOL]
         self.assertEqual(self.context("s2"), "\n".join(after))
         self.assertEqual(self.context("s2"), "\n".join(after[:1] + after[2:]))
         self.assertEqual([read_text(self.claude_md).count("[R{}]".format(number)) for number in range(1, 6)], [0, 1, 1, 0, 0])
@@ -51,13 +47,24 @@ class SessionStartExpiryTest(HookFlowTestCase):
             ("R1", "ended", "never-say-it-twice"), ("R5", "ended", "never-say-it-twice"),
         ])
 
-    def test_two_of_each_are_named_one_after_the_other(self):
+    def test_two_are_named_one_after_the_other_and_paths_that_are_gone_are_left_to_stop(self):
         self.remember(AUDIT)
         self.remember("rule: Keep the old API\nwhy: the client app still calls it, until it ships\nuntil: the client app ships")
         self.remember("rule: Keep lib/ and docs/ in step\nwhy: the docs are generated\npaths: lib/, docs/api/")
         lines = self.context("s2").split("\n")
         self.assertEqual(lines[1], MANUAL.replace("R3", "R1") + " R2 (the client app ships).")
-        self.assertTrue(lines[2].endswith(" replaces: <id>: R3 (lib/**, docs/api/**)."), lines[2])
+        self.assertEqual(lines[2:], PROTOCOL.split("\n"))
+
+    def test_a_rule_for_this_session_in_other_words_ends_with_the_session(self):
+        said = ("for this session", "today only", "end of the current session", "just this session")
+        for number, until in enumerate(said, start=1):
+            body = "rule: Skip suite number {}\nwhy: it is slow\nquote: skip it {}\nuntil: {}\nnew: yes"
+            code, out, _ = self.remember(body.format(number, until, until))
+            self.assertEqual((code, "note:" in out), (0, False), until)
+        self.assertEqual(read_text(self.claude_md).count("Until: the end of the session of "), 4)
+        self.hook("SessionEnd", {"session_id": "s1", "reason": "other"})
+        self.assertEqual((self.memory()["items"], len(self.memory()["archive"])), ([], 4))
+        self.assertFalse(self.claude_md.exists())
 
     def test_a_memory_file_that_cannot_be_read_is_still_reported(self):
         atomic_write_text(self.paths.memory_file, "{ broken")

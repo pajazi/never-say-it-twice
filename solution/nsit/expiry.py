@@ -17,11 +17,17 @@ _HASH = re.compile(r"[0-9a-f]{7,40}")
 
 
 def ended_reason(item: dict, ctx: Context, git: GitInfo) -> Optional[str]:
-    """Why the item's end condition is met, or None. A merged condition notes in until what it saw of the branch."""
+    """Why the item's end condition is met, or None. A merged condition notes in until what it saw of the branch.
+
+    When the session is over only a session condition is looked at: the hook has little time then, and what git or
+    the project folder would say is asked at the next prompt or session start.
+    """
     until = item.get("until") or {}
     kind, value = until.get("type"), until.get("value")
     check = _CHECKS.get(kind) if isinstance(kind, str) else None
     if check is None or not isinstance(value, str) or not value:
+        return None
+    if ctx.session_over and check is not _session:
         return None
     return check(value, item, ctx, git)
 

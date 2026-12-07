@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import os
 import stat
+import time
 from pathlib import Path
 from typing import Iterator, Union
 
@@ -12,6 +13,8 @@ except ImportError:
     fcntl = None
 
 PathLike = Union[str, Path]
+LOCK_WAIT = 2.0
+LOCK_RETRY = 0.02
 
 
 def read_text(path: PathLike) -> str:
@@ -49,13 +52,29 @@ def remove_file(path: PathLike) -> None:
 
 @contextlib.contextmanager
 def locked(lock_path: PathLike) -> Iterator[None]:
+    """Holds the lock file for the block; TimeoutError, an OSError, when another process keeps it for LOCK_WAIT seconds.
+
+    A hook that waited longer would be cut off at its time limit, and a call it was about to deny would go through.
+    """
     if fcntl is None:
         yield
         return
     Path(lock_path).parent.mkdir(parents=True, exist_ok=True)
     with open(lock_path, "a") as handle:
-        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        _take(handle.fileno())
         try:
             yield
         finally:
             fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+
+
+def _take(descriptor: int) -> None:
+    deadline = time.monotonic() + LOCK_WAIT
+    while True:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise TimeoutError("another process held the lock for {} seconds".format(LOCK_WAIT)) from None
+            time.sleep(LOCK_RETRY)

@@ -8,7 +8,7 @@ from typing import Dict, Iterable, Iterator, List, Optional, Sequence, Set, Tupl
 from .blocks import marked_text, marker_lines, merge_section
 from .errors import SecretBlocked, StoreError
 from .fsio import atomic_write_text, read_text, remove_file
-from .model import id_order, placement, scope_of, written_texts
+from .model import id_order, in_rules_file, placement, written_texts
 from .names import group_slug
 from .paths import Paths
 from .render import RULES_NOTE, claude_section, imports_section, rules_file
@@ -43,7 +43,7 @@ class InstructionFiles:
             item["lives_in"] = placement(item, self.paths.rel(claude_md))
         carried = [line for path in self.paths.claude_mds for line in self._carried(marked_text(_read(path)), known)]
         imports = self._imports(claude_md)
-        in_claude_md = [item for item in ordered if scope_of(item) != "paths"]
+        in_claude_md = [item for item in ordered if not in_rules_file(item)]
         section = claude_section(in_claude_md, imports, list(dict.fromkeys(carried)))
         ours = self._our_rules_files()
         rules = self._rules_texts(ordered, ours, known)
@@ -55,6 +55,14 @@ class InstructionFiles:
         for path in changes:
             self._check_writable(path)
         return changes
+
+    def written_back(self, items: Sequence[dict], archive: Sequence[dict] = ()) -> List[str]:
+        """Writes the files that no longer say what the items hold; returns those that hold kept rules after that."""
+        changes = self.plan(items, archive)
+        self.apply(changes)
+        rules_dir = self.paths.rules_dir
+        holding = (path for path, text in changes.items() if text and (path.parent == rules_dir or _id_lines(text)))
+        return sorted(self.paths.rel(path) for path in holding)
 
     def apply(self, changes: Changes) -> List[str]:
         for path, text in changes.items():
@@ -69,6 +77,14 @@ class InstructionFiles:
         """Every id the kept files show, whether memory.json has a record of it or not."""
         return [shown for _, text in self._shown_texts() for shown, _ in _id_lines(text)]
 
+    def shown_lines(self) -> Dict[str, str]:
+        """The first line the kept files show for each id."""
+        lines: Dict[str, str] = {}
+        for _, text in self._shown_texts():
+            for shown, line in _id_lines(text):
+                lines.setdefault(shown, line)
+        return lines
+
     def unknown_ids(self, entries: Iterable[dict]) -> List[Tuple[str, List[str]]]:
         """Per kept file, the ids it shows that none of entries has."""
         known = _ids(entries)
@@ -81,12 +97,21 @@ class InstructionFiles:
 
     def _carried(self, text: str, known: Set[str]) -> List[str]:
         """The lines of text whose id is not known, as they are but for anything that reads as a secret today."""
-        lines = []
-        for shown, line in _id_lines(text):
-            if shown not in known:
-                id_at = line.rindex("[")
-                lines.append(self.redactor.redact(line[:id_at]) + line[id_at:])
-        return lines
+        return [self._without_secrets(line) for shown, line in _id_lines(text) if shown not in known]
+
+    def _without_secrets(self, line: str) -> str:
+        id_at = line.rindex("[")
+        return self.redactor.redact(line[:id_at]) + line[id_at:]
+
+    def _left_alone(self, text: str, known: Set[str]) -> Optional[str]:
+        """What stays of a rules file no item needs: its text while a line has an id that is not known, else None.
+
+        Such a line is carried where it is, as it is but for anything that reads as a secret today.
+        """
+        carried = [line for shown, line in _id_lines(text) if shown not in known]
+        for line in carried:
+            text = text.replace(line, self._without_secrets(line))
+        return text if carried else None
 
     def _shown_texts(self) -> Iterator[Tuple[Path, str]]:
         for path in self.paths.claude_mds:
@@ -112,7 +137,10 @@ class InstructionFiles:
             raise SecretBlocked(what)
 
     def _claude_md_change(self, path: Path, section: str, imports: Sequence[str] = ()) -> Changes:
-        """An emptied block that held the import keeps it while the file has other text; an empty file is deleted."""
+        """An emptied block that held the import keeps it while the file has other text; an empty file is deleted.
+
+        A file that differs from the wanted one only in its line endings is left as it is.
+        """
         current = _read(path)
         try:
             wanted = merge_section(current, section)
@@ -121,14 +149,14 @@ class InstructionFiles:
         except ValueError as problem:
             message = "{} has {}. Fix it by hand; it was left as it is.".format(self.paths.rel(path), problem)
             raise StoreError(message) from None
-        if wanted == current:
+        if _unix(wanted) == _unix(current):
             return {}
         return {path: None if not wanted and not path.is_symlink() else wanted}
 
     def _rules_texts(self, items: Sequence[dict], ours: Dict[Path, str], known: Set[str]) -> Dict[Path, str]:
         groups: Dict[Tuple[str, ...], List[dict]] = {}
         for item in items:
-            if scope_of(item) == "paths":
+            if in_rules_file(item):
                 groups.setdefault(tuple(sorted(set(item["applies_to"]["paths"]))), []).append(item)
         texts: Dict[Path, str] = {}
         for key, group in groups.items():
@@ -143,10 +171,12 @@ class InstructionFiles:
         return {path: text for path, text in found.items() if RULES_NOTE in text}
 
     def _rules_changes(self, wanted: Dict[Path, str], ours: Dict[Path, str], known: Set[str]) -> Changes:
-        """A file of ours that is no longer wanted goes, unless it shows an id memory.json has no record of."""
-        changes: Changes = {
-            path: None for path, text in ours.items() if path not in wanted and not self._carried(text, known)
-        }
+        """A file of ours that is no longer wanted goes, unless it shows an id memory.json has no record of.
+
+        Such a file is written only to take out of those lines what reads as a secret today.
+        """
+        left = {path: self._left_alone(text, known) for path, text in ours.items() if path not in wanted}
+        changes: Changes = {path: text for path, text in left.items() if text != ours[path]}
         for path, text in sorted(wanted.items()):
             current = ours[path] if path in ours else _read(path)
             if path not in ours and current.strip():
@@ -176,6 +206,10 @@ class InstructionFiles:
 
 def _read(path: Path) -> str:
     return "" if path.is_dir() else read_text(path)
+
+
+def _unix(text: str) -> str:
+    return text.replace("\r\n", "\n")
 
 
 def _ids(entries: Iterable[dict]) -> Set[str]:

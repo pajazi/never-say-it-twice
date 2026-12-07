@@ -5,7 +5,7 @@ from typing import Iterable, Iterator, List, Optional, Tuple
 
 from .errors import InputError
 from .model import SCOPES, changed_rule, first_id, id_order, same_rule
-from .similar import close
+from .similar import close, related
 
 ABOUT = (
     "Kept by the never-say-it-twice Claude Code plugin. Each item says what was agreed (rule), why, "
@@ -78,6 +78,12 @@ class Memory:
         rule = item.get("rule", "")
         return next((other for other in self._others(item) if close(other.get("rule", ""), rule)), None)
 
+    def find_unrelated(self, item: dict, ids: Iterable[str]) -> List[dict]:
+        """The active items those ids name whose rule is about something else than this one."""
+        rule = item.get("rule", "")
+        named = (self.get(item_id) for item_id in ids)
+        return [other for other in named if other is not None and not related(other.get("rule", ""), rule)]
+
     def _others(self, item: dict) -> Iterator[dict]:
         return (other for other in self.items if not item.get("id") or other.get("id") != item.get("id"))
 
@@ -85,13 +91,17 @@ class Memory:
         self.items.append(item)
         self.items.sort(key=_order)
 
+    def forget(self, item: dict) -> None:
+        """Takes an active item out again and leaves no trace of it."""
+        self.items[:] = [other for other in self.items if other is not item]
+
     def archive_item(self, item_id: str, status: str, why: str, when: str, by: str) -> dict:
         if status not in END_STATUSES:
             raise ValueError("status must be one of {}".format(", ".join(END_STATUSES)))
         item = self.get(item_id)
         if item is None:
             raise InputError(["there is no active item {}; nsit list shows the ids".format(item_id)])
-        self.items[:] = [other for other in self.items if other is not item]
+        self.forget(item)
         item["status"] = status
         item["ended"] = {"when": when, "why": why, "by": by}
         item["lives_in"] = ARCHIVE_PLACE

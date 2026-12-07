@@ -1,17 +1,21 @@
-"""Stops a tool call that an active rule forbids. It reads the words of a command, it is no shell parser."""
+"""Stops a tool call that an active rule forbids, and brings up a lesson before its command runs.
+
+It reads the words of a command, it is no shell parser.
+"""
 from __future__ import annotations
 
 import json
-import os
 import re
-import shlex
-from typing import Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 from .context import Context
 from .fsio import read_text
 from .globs import covers
 from .paths import Paths
 from .pending import Reminded
+from .shellwords import named_command, subcommand_at
+from .targets import glob_from, project_folders, tool_call
+from .usage import Used
 
 BLOCKED = (
     "never-say-it-twice blocked this: it breaks [{id}] {rule} Why: {why} {source} Do not do the same thing another way."
@@ -23,22 +27,31 @@ REMIND = (
     "never-say-it-twice: before this, check [{id}] {rule} Why: {why} If this follows the rule, run it again and it"
     " will go through; if it breaks the rule, do not."
 )
-EDIT_TOOLS = {"Edit": "file_path", "Write": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
-SHORT_FLAGS = {"--force": "-f", "--no-verify": "-n"}
-PREFIXES = frozenset({"sudo", "env"})
-FILE_COMMANDS = frozenset({"rm", "mv", "cp", "tee", "touch", "truncate"})
-IN_PLACE_COMMANDS = frozenset({"sed", "perl"})
-GIT_FILE_COMMANDS = frozenset({"rm", "mv", "restore", "checkout"})
-OPERATOR_CHARS = "();<>|&\n"
-_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.S)
-_IN_PLACE = re.compile(r"-[A-Za-z]*i|--in-place")
-_SEPARATOR = re.compile(r"&&|\|\||[;|\n]")
+LESSON = (
+    "never-say-it-twice: before this, check [{id}] {rule} Why: {why} If this command already follows the lesson, run it"
+    " again and it will go through."
+)
+SHORT_FLAGS = {"--force": "-f"}
+COMMIT_SHORT_FLAGS = dict(SHORT_FLAGS, **{"--no-verify": "-n"})
+SUBCOMMAND_TOOLS = frozenset({"git", "docker", "kubectl", "gh", "cargo", "go", "terraform", "helm"})
+OTHER_NAMES = {"python3": "python", "pip3": "pip"}
+SHORT_WORDS = {"npm": {"i": "install", "t": "test"}}
+DRY_RUN = {"make": frozenset({"-n", "--dry-run", "--just-print"})}
+_SHORT_FLAGS = re.compile(r"-[A-Za-z]+")
 
 
 def decide(payload: dict, ctx: Context) -> Optional[dict]:
-    """The PreToolUse answer that denies a call an active rule forbids, or None; an error is logged, never raised."""
+    """The PreToolUse answer that denies a call an active rule forbids or a lesson is about, or None.
+
+    A call that is let through may carry the rules of the folder it edits. An error is logged, never raised.
+    """
     try:
-        return _decide(payload, ctx)
+        denied = _decide(payload, ctx)
+        if denied is not None:
+            return denied
+        from .nearby import rules_for_edit
+
+        return rules_for_edit(payload, ctx)
     except Exception as error:
         from .errorlog import log_error
 
@@ -48,8 +61,8 @@ def decide(payload: dict, ctx: Context) -> Optional[dict]:
 
 def _decide(payload: dict, ctx: Context) -> Optional[dict]:
     paths = Paths(ctx.root)
-    items = enforced_items(paths)
-    broken = broken_rules(payload, items, str(ctx.root)) if items else []
+    items = guarded_items(paths)
+    broken = broken_rules(payload, items, str(ctx.root))
     blocking = [item for item in broken if _mode(item) != "remind"]
     if blocking:
         from .service import MemoryService
@@ -58,126 +71,110 @@ def _decide(payload: dict, ctx: Context) -> Optional[dict]:
         service.blocked(_id(blocking[0]))
         return _deny(service.redactor.redact(_reason(BLOCKED, blocking[0])))
     reminded = Reminded(paths)
-    for item in broken:
-        if not reminded.is_set(ctx.session_id, _id(item)):
-            from .secrets import Redactor
+    lessons = lessons_before(payload, items, str(ctx.root))
+    due = [
+        (template, item) for template, found in ((REMIND, broken), (LESSON, lessons)) for item in found
+        if not reminded.is_set(ctx.session_id, _id(item))
+    ]
+    if not due:
+        return None
+    from .secrets import Redactor
 
-            reminded.mark(ctx.session_id, _id(item))
-            return _deny(Redactor.for_project(ctx.root).redact(_reason(REMIND, item)))
-    return None
+    for _, item in due:
+        reminded.mark(ctx.session_id, _id(item))
+    Used(paths).mark([_id(item) for _, item in due], ctx.today)
+    return _deny(Redactor.for_project(ctx.root).redact("\n".join(_reason(template, item) for template, item in due)))
 
 
-def enforced_items(paths: Paths) -> List[dict]:
-    """The active items that forbid something, read straight from memory.json; none when it is missing or broken."""
+def guarded_items(paths: Paths) -> List[dict]:
+    """The active items that forbid something or are a lesson about a command, read straight from memory.json.
+
+    None when it is missing or broken.
+    """
     try:
         items = json.loads(read_text(paths.memory_file)).get("items")
     except (ValueError, OSError, AttributeError):
         return []
-    return [item for item in items if isinstance(item, dict) and _forbids(item)] if isinstance(items, list) else []
+    kept = [item for item in items if isinstance(item, dict)] if isinstance(items, list) else []
+    return [item for item in kept if _forbids(item) or _lesson_commands(item)]
 
 
 def broken_rules(payload: dict, items: Iterable[dict], root: str) -> List[dict]:
     """The items with a forbid entry that this tool call matches."""
-    commands, changed = _tool_call(payload, root)
+    commands, paths = tool_call(payload, root)
+    folders = project_folders(root)
+    return [item for item in items if any(_matches(entry, commands, paths, folders) for entry in _forbids(item))]
+
+
+def lessons_before(payload: dict, items: Iterable[dict], root: str) -> List[dict]:
+    """The lessons about a command this Bash call runs, matched as a run forbid is."""
+    commands, _ = tool_call(payload, root)
     return [
         item for item in items
-        if any(
-            any(_runs(words, entry["pattern"]) for words in commands) if entry.get("action") == "run"
-            else any(covers(entry["pattern"], path) for path in changed)
-            for entry in _forbids(item)
-        )
+        if any(_runs(words, wanted) for wanted in map(_wanted, _lesson_commands(item)) for words in commands)
     ]
 
 
-def segments(command: str) -> List[List[str]]:
-    """The commands of a Bash command line, each as its words, without sudo, env and VAR=value in front.
+def _matches(entry: dict, commands: List[List[str]], paths: List[str], folders: Tuple[str, str]) -> bool:
+    if entry.get("action") == "run":
+        wanted = _wanted(entry["pattern"])
+        return any(_runs(words, wanted) for words in commands)
+    glob = glob_from(entry["pattern"], folders)
+    return any(covers(glob, path) for path in paths)
 
-    A redirect stays in its command as a word of its own; a line shlex cannot read is split on blanks.
+
+def _wanted(pattern: str) -> List[str]:
+    """The command a forbid or a lesson names, read as a typed one is and under its everyday name."""
+    return _everyday(named_command(pattern))
+
+
+def _runs(words: List[str], wanted: List[str]) -> bool:
+    """Whether a command is the wanted command and has its other words, in that order.
+
+    For a tool with subcommands the second wanted word, when it is no flag, has to be the subcommand: git push is
+    not seen in git stash push. For any other command it may come anywhere before a bare --: make build deploy runs
+    make deploy, npm test -- -t install does not run npm install. A dry run runs nothing: make -n deploy.
     """
-    lexer = shlex.shlex(command, posix=True, punctuation_chars=OPERATOR_CHARS)
-    lexer.whitespace = " \t\r"
-    lexer.whitespace_split = True
-    lexer.commenters = ""
-    try:
-        words = list(lexer)
-    except ValueError:
-        words = _SEPARATOR.sub(" ; ", command.replace(">", " > ")).split()
-    found: List[List[str]] = [[]]
-    for word in words:
-        if _is_operator(word) and not set(word) & set("<>"):
-            found.append([])
-        else:
-            found[-1].append(word)
-    return [segment for segment in map(_command, found) if segment]
-
-
-def _tool_call(payload: dict, root: str) -> Tuple[List[List[str]], List[str]]:
-    """The commands a tool call runs, and the paths it changes as they read from the project folder."""
-    tool_input = payload.get("tool_input")
-    if not isinstance(tool_input, dict):
-        return [], []
-    cwd = payload.get("cwd")
-    base = cwd if isinstance(cwd, str) and cwd else root
-    if payload.get("tool_name") == "Bash":
-        command = tool_input.get("command")
-        commands = segments(command) if isinstance(command, str) else []
-        return commands, _inside((word for words in commands for word in _changed(words)), base, root)
-    path = tool_input.get(EDIT_TOOLS.get(str(payload.get("tool_name")), ""))
-    return [], _inside([path] if isinstance(path, str) else [], base, root)
-
-
-def _inside(paths: Iterable[str], base: str, root: str) -> List[str]:
-    """Each path relative to the project folder; a path outside it is left out."""
-    found = []
-    for path in paths:
-        relative = os.path.relpath(os.path.normpath(os.path.join(base, path)), root)
-        if relative != os.pardir and not relative.startswith(os.pardir + os.sep):
-            found.append(relative.replace(os.sep, "/"))
-    return found
-
-
-def _command(words: List[str]) -> List[str]:
-    start = 0
-    while start < len(words) and (words[start] in PREFIXES or _ASSIGNMENT.fullmatch(words[start])):
-        start += 1
-    return [os.path.basename(words[start])] + words[start + 1:] if start < len(words) else []
-
-
-def _runs(words: List[str], pattern: str) -> bool:
-    """Whether a command is the pattern's command and has the pattern's other words, in that order."""
-    wanted = _command(pattern.split())
-    if not wanted or wanted[0] != words[0]:
+    words = _everyday(words)
+    if not wanted or wanted[0] != words[0] or DRY_RUN.get(words[0], frozenset()) & set(words):
         return False
+    if len(wanted) > 1 and not wanted[1].startswith("-") and not _names(words, wanted[1]):
+        return False
+    commits = words[0] == "git" and subcommand_at(words, ("commit",)) is not None
+    short_flags = COMMIT_SHORT_FLAGS if commits else SHORT_FLAGS
     rest = iter(words[1:])
-    return all(any(_is_word(word, want) for word in rest) for want in wanted[1:])
+    return all(any(_is_word(word, want, short_flags) for word in rest) for want in wanted[1:])
 
 
-def _is_word(word: str, wanted: str) -> bool:
+def _everyday(words: List[str]) -> List[str]:
+    """The command under one name for its everyday spellings: python3 is python, npm i is npm install."""
+    if not words:
+        return []
+    name = OTHER_NAMES.get(words[0], words[0])
+    short = SHORT_WORDS.get(name, {})
+    return [name] + [short.get(word, word) for word in words[1:]]
+
+
+def _names(words: List[str], word: str) -> bool:
+    """Whether the command has that word as its subcommand or, without subcommands, anywhere before a bare --."""
+    if words[0] in SUBCOMMAND_TOOLS:
+        return subcommand_at(words, (word,)) is not None
+    return word in words[1:words.index("--") if "--" in words else len(words)]
+
+
+def _is_word(word: str, wanted: str, short_flags: Dict[str, str]) -> bool:
+    """A flag also stands for its other forms: -f and -fu for --force, as --force-with-lease and --force=x do.
+
+    Which short flag is which long one depends on the command: -n is --no-verify for git commit only.
+    """
+    wanted = next((long for long, short in short_flags.items() if short == wanted), wanted)
     if word == wanted:
         return True
-    other_forms = word.startswith((wanted + "-", wanted + "=")) or word == SHORT_FLAGS.get(wanted)
-    return wanted.startswith("--") and other_forms
-
-
-def _changed(words: List[str]) -> List[str]:
-    """The words that name a file a command changes: where > sends its output, and what a writing command gets."""
-    targets = [after for word, after in zip(words, words[1:]) if _is_operator(word) and ">" in word]
-    if _writes(words):
-        targets += [word for word in words[1:] if not word.startswith("-")]
-    return targets
-
-
-def _writes(words: List[str]) -> bool:
-    name, rest = words[0], words[1:]
-    if name in IN_PLACE_COMMANDS:
-        return any(_IN_PLACE.match(word) for word in rest)
-    if name == "git":
-        return any(word in GIT_FILE_COMMANDS for word in rest)
-    return name in FILE_COMMANDS
-
-
-def _is_operator(word: str) -> bool:
-    return bool(word) and set(word) <= set(OPERATOR_CHARS)
+    if not wanted.startswith("--"):
+        return False
+    short = short_flags.get(wanted)
+    bundled = short is not None and _SHORT_FLAGS.fullmatch(word) is not None and short[1] in word
+    return bundled or word.startswith((wanted + "-", wanted + "="))
 
 
 def _forbids(item: dict) -> List[dict]:
@@ -185,6 +182,15 @@ def _forbids(item: dict) -> List[dict]:
     forbid = enforce.get("forbid") if isinstance(enforce, dict) else None
     entries = forbid if isinstance(forbid, list) else []
     return [entry for entry in entries if isinstance(entry, dict) and isinstance(entry.get("pattern"), str)]
+
+
+def _lesson_commands(item: dict) -> List[str]:
+    """The commands of a lesson that forbids nothing: it is brought up once per session before one of them runs."""
+    applies = item.get("applies_to")
+    commands = applies.get("commands") if isinstance(applies, dict) else None
+    if item.get("kind") != "lesson" or _forbids(item) or not isinstance(commands, list):
+        return []
+    return [command for command in commands if isinstance(command, str)]
 
 
 def _mode(item: dict) -> str:

@@ -35,9 +35,41 @@ class SameRuleTest(unittest.TestCase):
             self.assertTrue(same_rule(first, second), first)
             self.assertFalse(changed_rule(first, second), first)
 
+    def test_another_negation_word_is_the_same_rule(self):
+        pairs = (
+            ("Never force push", "Do not force push."),
+            ("Never force push", "Don't force push"),
+            ("Avoid default exports", "No default exports"),
+            ("Never edit src/gen", "Do not edit src/gen"),
+        )
+        for first, second in pairs:
+            self.assertTrue(same_rule(first, second), first)
+            self.assertFalse(changed_rule(first, second), first)
+
+    def test_a_ban_in_another_word_order_is_the_same_rule(self):
+        pairs = (
+            ("Never push to main directly", "Never push directly to main"),
+            ("Never push to main, open a PR", "Open a PR, never push to main"),
+            ("Use the logger, not console.log", "No console.log, use the logger"),
+            ("Never edit src/gen by hand, run the generator", "Run the generator, never edit src/gen by hand"),
+            ("Never commit directly to main", "Don't commit to main directly"),
+            ("Use the logger; never call console.log", "Never call console.log (use the logger)."),
+        )
+        for first, second in pairs:
+            self.assertTrue(same_rule(first, second) and same_rule(second, first), first)
+            self.assertFalse(changed_rule(first, second) or changed_rule(second, first), first)
+
     def test_a_changed_rule_has_the_same_words_in_another_order_or_negation(self):
         pairs = (
             ("Use tabs, not spaces", "Use spaces, not tabs"),
+            ("Use npm, not pnpm", "Use pnpm, not npm"),
+            ("use tabs not spaces", "use spaces not tabs"),
+            ("Never use npm, use pnpm", "Never use pnpm, use npm"),
+            ("Don't use npm but pnpm", "Don't use pnpm but npm"),
+            ("Never push to main and always open a PR", "Never open a PR and always push to main"),
+            ("Never merge without review, rebase", "Never rebase without review, merge"),
+            ("Deploy on Fridays, never on Mondays", "Deploy on Mondays, never on Fridays"),
+            ("Open a PR to main, push directly", "Push directly to main, open a PR"),
             ("Don't deploy on Fridays", "Deploy on Fridays"),
             ("Run the database migrations before deploying code", "Never run the database migrations before deploying code"),
         )

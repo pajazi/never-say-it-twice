@@ -32,7 +32,8 @@ class Context:
 
     @property
     def today(self) -> str:
-        return self.now.strftime("%Y-%m-%d")
+        """The day on this machine, as the user and Claude Code name it; timestamps stay in UTC."""
+        return self.now.astimezone().strftime("%Y-%m-%d")
 
     @property
     def timestamp(self) -> str:

@@ -11,6 +11,7 @@ from tests.support import CHECKOUT, NOW, PNPM, ServiceTestCase
 STAMP = NOW.strftime("%Y-%m-%dT%H:%M:%SZ")
 COMMITS = "rule: Write commit messages in English.\nwhy: The team is international."
 NOT_THERE = "note: nothing in this project is at {} yet; if that is the wrong place, record it again with replaces: {}"
+NO_BRANCH = "\nnote: git knows no branch redesign here yet; the rule ends once a branch of that name has been merged"
 
 
 class RememberTest(ServiceTestCase):
@@ -29,7 +30,9 @@ class RememberTest(ServiceTestCase):
         result = self.remember(CHECKOUT)
         self.assertEqual(result.code, 0)
         self.assertIn("\n  kept in: .claude/rules/never-say-it-twice/src-pages-checkout.md\n", result.text)
-        self.assertTrue(result.text.endswith("\n  until: branch redesign is merged"))
+        self.assertIn("\n  until: branch redesign is merged\n", result.text)
+        warned = "\n  enforced: the plugin warns once per session before edits to src/pages/checkout/**"
+        self.assertTrue(result.text.endswith(warned + NO_BRANCH), result.text)
         self.assertIn("[R1]", read_text(self.paths.rules_dir / "src-pages-checkout.md"))
         self.assertFalse((self.root / "CLAUDE.md").exists())
 
@@ -77,11 +80,11 @@ class RememberTest(ServiceTestCase):
         (self.root / "src" / "checkout").mkdir(parents=True)
         (self.root / "Makefile").write_text("all:\n", encoding="utf-8")
         missing = self.remember(CHECKOUT)
-        self.assertTrue(missing.text.endswith("\n" + NOT_THERE.format("src/pages/checkout/**", "R1")), missing.text)
+        self.assertTrue(missing.text.endswith("\n" + NOT_THERE.format("src/pages/checkout/**", "R1") + NO_BRANCH), missing.text)
         some = self.remember("rule: Keep builds fast.\nwhy: CI.\npaths: src/checkout, Makefile, src/*.ts, lib/**/*.js, docs")
         self.assertTrue(some.text.endswith("\n" + NOT_THERE.format("lib/**/*.js, docs", "R2")), some.text)
         again = self.remember(CHECKOUT, "s2")
-        self.assertTrue(again.text.endswith("\n" + NOT_THERE.format("src/pages/checkout/**", "R1")), again.text)
+        self.assertTrue(again.text.endswith("\n" + NOT_THERE.format("src/pages/checkout/**", "R1") + NO_BRANCH), again.text)
         self.assertNotIn("note:", self.remember(PNPM).text)
 
     def test_a_path_with_brackets_that_exists_is_escaped(self):
@@ -143,7 +146,8 @@ class ReplaceAndEndTest(ServiceTestCase):
         self.remember(PNPM)
         self.remember(COMMITS)
         self.remember("rule: Tag every release.\nwhy: The changelog needs it.")
-        result = self.remember("rule: Use bun.\nwhy: faster.\nreplaces: [R1], R2 (Write commit messages, in English); r2")
+        both = "rule: Use bun, not pnpm, and write commit messages in German.\nwhy: The team moved.\n"
+        result = self.remember(both + "replaces: [R1], R2 (Write commit messages, in English); r2")
         self.assertTrue(result.text.endswith("\n  replaces: R1, R2 (moved to the archive)"), result.text)
         self.assertEqual(self.service().end("[R3].", "releases are automated").text.split("\n")[0], "Ended R3: Tag every release.")
         self.assertEqual([item["id"] for item in self.memory()["items"]], ["R4"])
@@ -244,10 +248,10 @@ class LostMemoryTest(ServiceTestCase):
         self.assertIn("[R2]", read_text(self.paths.rules_dir / "src-pages-checkout.md"))
         self.assertIn("\nCLAUDE.md also shows R1, R3: no record in memory.json, kept as they are.\n", self.service().list().text)
 
-    def test_ending_what_has_no_record_explains_itself_and_changes_nothing(self):
+    def test_ending_what_no_file_shows_explains_itself_and_changes_nothing(self):
         before = self.kept_files()
-        result = self.service().end("R1", "we moved to bun")
-        self.assertEqual(result, Result(1, "nsit: there is no active item R1; nsit list shows the ids"))
+        result = self.service().end("R9", "we moved to bun")
+        self.assertEqual(result, Result(1, "nsit: there is no active item R9; nsit list shows the ids"))
         self.assertEqual(self.kept_files(), before)
 
     def test_an_older_memory_file_keeps_the_newer_lines(self):

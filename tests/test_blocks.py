@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from nsit.blocks import find_blocks, marked_text, marker_lines, merge_section
+from nsit.blocks import fence_after, find_blocks, marked_text, marker_lines, merge_section
 from nsit.render import SECTION_END, SECTION_START, claude_section
 from tests.support import make_item
 
@@ -51,6 +51,15 @@ class MarkerLinesTest(unittest.TestCase):
         text = "```not a fence``` but inline code\n" + BLOCK + "\n```\ncode\n```\n"
         self.assertEqual(find_blocks(text), [(text.index(SECTION_START), text.index(SECTION_END) + len(SECTION_END))])
 
+    def test_the_fence_that_is_open_after_a_line(self):
+        for fence, line, after in (
+            ("", "```", "```"), ("", "~~~~sh", "~~~~"), ("", "   ````` md", "`````"), ("", "plain text", ""),
+            ("", "``", ""), ("", "    ```", ""), ("", "```not a fence``` but inline code", ""),
+            ("```", "```", ""), ("```", "`````", ""), ("```", "```\r", ""), ("```", "~~~", "```"),
+            ("```", "```sh", "```"), ("````", "```", "````"), ("~~~", "~~~~ ", ""), ("~~~", "plain text", "~~~"),
+        ):
+            self.assertEqual(fence_after(fence, line), after, (fence, line))
+
     def test_unpaired_markers_are_reported(self):
         cases = {
             SECTION_END + "\n": "end marker without a start marker",
@@ -70,13 +79,22 @@ class MergeSectionTest(unittest.TestCase):
         self.section = claude_section([make_item("R1")])
 
     def test_round_trip_keeps_every_byte(self):
-        for original in ("", "a", "a\n", "a\n\n", "\n", "x\r\ny\r\n", "  trailing spaces  "):
+        for original in ("", "a", "a\n", "a\n\n", "\n", "x\r\ny\r\n", "  trailing spaces  ", "x\r\n\r\ny", "a\n "):
             merged = merge_section(original, self.section)
             self.assertTrue(merged.startswith(original))
             self.assertEqual(merged.count(SECTION_START), 1)
-            self.assertTrue(merged.endswith(SECTION_END + "\n"))
-            restored = merge_section(merged, "")
-            self.assertEqual(restored, original if original.endswith("\n") or not original else original + "\n")
+            self.assertEqual(merged.endswith(SECTION_END + "\n"), original.endswith("\n") or not original, original)
+            self.assertTrue(merged.rstrip("\n").endswith("\n" + SECTION_END), original)
+            self.assertEqual(merge_section(merged, ""), original)
+            self.assertEqual(merge_section(merge_section(merged, BLOCK), ""), original)
+
+    def test_a_block_that_ends_the_text_takes_its_blank_line_along(self):
+        self.assertEqual(merge_section("a\n\n" + BLOCK, ""), "a")
+        self.assertEqual(merge_section("a\r\n\r\n" + BLOCK, ""), "a")
+        self.assertEqual(merge_section("a\n" + BLOCK, ""), "a\n")
+        self.assertEqual(merge_section("a\n\n" + BLOCK + "\n", ""), "a\n")
+        self.assertEqual(merge_section("a\n\n" + BLOCK + "\nb", ""), "a\nb")
+        self.assertEqual(merge_section(BLOCK, ""), "")
 
     def test_a_fenced_example_is_left_alone(self):
         example = "# Notes\n\nThe plugin keeps its rules between two markers:\n\n" + fenced(BLOCK) + "\nDo not edit them.\n"

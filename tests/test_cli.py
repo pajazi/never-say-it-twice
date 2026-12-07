@@ -20,8 +20,8 @@ paths: <only if it is limited to some files or folders, e.g. src/pages/checkout/
 commands: <only if it is about running one command, e.g. git push>
 until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>, or a few words>
 forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>
-same: <id of a kept rule the user just said again, e.g. R2>
-replaces: <id of a kept rule this one changes, e.g. R2>
+same: <only if it repeats a kept rule: the id at the end of that rule's line, such as R2>
+replaces: <only if it changes a kept rule: that rule's id; never for a line without an id>
 EOF"""
 
 
@@ -74,10 +74,25 @@ class CliTest(unittest.TestCase):
             self.assertTrue(result.text.startswith("nsit: remember reads its fields from a heredoc"))
         self.assertFalse(self.paths.data_dir.exists())
 
+    def test_two_rules_in_one_call_save_nothing(self):
+        both = PNPM + "rule: Write commit messages in English.\nwhy: The team is international.\n"
+        result = self.run_cli("remember", stdin=both)
+        self.assertEqual(result, Result(1, "nsit: one rule per nsit remember: run it once for each rule"))
+        self.assertFalse(self.paths.memory_file.exists())
+        self.assertFalse((self.root / "CLAUDE.md").exists())
+
     def test_remember(self):
         result = self.run_cli("remember", stdin=PNPM)
         self.assertEqual(result.code, 0)
         self.assertTrue(result.text.startswith("Saved R1: Use pnpm, not npm."))
+
+    def test_remember_with_the_text_flag_works_exactly_like_remember(self):
+        plain = self.run_cli("remember", stdin=PNPM)
+        self.run_cli("end", "R1", "moved", "to", "bun")
+        marked = self.run_cli("remember", "--text", stdin=PNPM)
+        self.assertEqual(marked, Result(0, plain.text.replace("R1", "R2")))
+        for argv in (("remember", "--text", "--text"), ("remember", "--texts"), ("remember", "--text", "x")):
+            self.assertTrue(self.run_cli(*argv, stdin=PNPM).text.startswith("nsit: remember reads its fields from"), argv)
 
     def test_list(self):
         self.assertEqual(self.run_cli("list"), Result(0, "No active rules or lessons."))

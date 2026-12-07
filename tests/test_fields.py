@@ -103,6 +103,15 @@ class ParseFieldsTest(unittest.TestCase):
         values, _ = parse_fields("paths: src/a/**\nwhy: x\npaths: src/b/**\npath: src/c/**")
         self.assertEqual(values["paths"], ["src/a/**", "src/b/**", "src/c/**"])
 
+    def test_a_second_rule_line_is_an_error(self):
+        one_rule = "one rule per nsit remember: run it once for each rule"
+        fields, errors = parse_fields("rule: Use pnpm\nwhy: lockfile\nrule: Commit in English\nwhy: the team\nrule: Tabs")
+        self.assertEqual(errors, [one_rule])
+        _, errors = parse_fields("rule: Never edit src/api by hand\npaths: src/api/\n\n- Rule: Use pnpm\nwhy: lockfile")
+        self.assertEqual(errors, [one_rule])
+        fields, errors = parse_fields("rule: Use pnpm\npaths: a/\npaths: b/\nforbid: run x\nforbid: run y\ntasks: a\ntasks: b")
+        self.assertEqual((errors, fields["paths"], fields["forbid"], fields["tasks"]), ([], ["a/", "b/"], ["run x", "run y"], ["a", "b"]))
+
     def test_line_before_any_field_is_an_error(self):
         values, errors = parse_fields("Please remember this\nrule: Use pnpm")
         self.assertEqual(errors, ["line 1: expected 'key: value'"])
@@ -122,7 +131,7 @@ class ParseFieldsTest(unittest.TestCase):
             "rule: Use pnpm\nwhy: <the reason given or clearly implied; required>\nwho: <who said or agreed it>\n"
             "paths: <only if it is limited to some files or folders, e.g. src/pages/checkout/>\n"
             "until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, or a few words>\n"
-            "commands: Free text\nquote: free text\nsame: <id of a kept rule the user just said again, e.g. R2>\n"
+            "commands: Free text\nquote: free text\nsame: <only if it repeats a kept rule: the id at the end of that rule's line, such as R2>\n"
         )
         values, errors = parse_fields(text)
         self.assertEqual(errors, [])

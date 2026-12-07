@@ -83,6 +83,17 @@ class RepeatTest(ServiceTestCase):
         self.assertEqual(item["history"][-1]["source"], {"why": "The protobuf build overwrites them."})
 
 
+    def test_a_scoped_rule_that_gains_a_command_moves_to_claude_md(self):
+        generated = GENERATED.format("The codegen overwrites them.", "src/gen/")
+        first = self.remember(generated)
+        self.assertIn("\n  kept in: .claude/rules/never-say-it-twice/src-gen.md", first.text)
+        again = self.remember(generated + "commands: make proto", "s2")
+        self.assertIn("\n  applies to: src/gen/**; before `make proto`\n  kept in: CLAUDE.md", again.text)
+        self.assertEqual(self.memory()["items"][0]["lives_in"], "CLAUDE.md")
+        self.assertIn(" Applies to: src/gen/**; before `make proto`. ", read_text(self.root / "CLAUDE.md"))
+        self.assertFalse(self.paths.rules_dir.exists())
+
+
 class SameFieldTest(ServiceTestCase):
     def test_same_says_a_kept_rule_again_in_other_words(self):
         self.remember(PNPM)
@@ -93,17 +104,24 @@ class SameFieldTest(ServiceTestCase):
         self.assertEqual(items[0]["history"][-1]["source"], {"why": "npm messes up the lockfile."})
         self.assertEqual(read_text(self.root / "CLAUDE.md").count("\n- "), 1)
 
-    def test_same_counts_as_said_again_whatever_the_session(self):
+    def test_same_counts_as_said_again_whatever_the_session_but_once_per_session(self):
         self.remember(PNPM)
-        for times in (2, 3):
-            result = self.remember(PNPM + "same: R1 (Use pnpm, not npm)")
+        for times, session in ((2, "s1"), (3, "s2")):
+            result = self.remember(PNPM + "same: R1 (Use pnpm, not npm)", session)
             self.assertTrue(result.text.startswith("Updated R1 (said again, {} times now): ".format(times)), result.text)
-        self.assertEqual(self.memory()["items"][0]["times_said"], 3)
+        added = self.remember(PNPM + "same: R1\nforbid: run npm install", "s2")
+        self.assertTrue(added.text.startswith("Updated R1: Use pnpm, not npm.\n"), added.text)
+        self.assertTrue(added.text.endswith("\n  enforced: the plugin blocks `npm install`"), added.text)
+        self.assertTrue(self.remember(PNPM + "same: R1", "s2").text.startswith("Already kept as R1: "))
+        item = self.memory()["items"][0]
+        self.assertEqual((item["times_said"], item["enforce"]["mode"]), (3, "block"))
+        self.assertEqual([entry["event"] for entry in item["history"]], ["created", "said again", "said again", "updated"])
 
     def test_same_wins_over_replaces_and_over_another_matching_rule(self):
+        in_ci = "rule: Use pnpm for installs in CI.\nwhy: The CI image has no npm.\n"
         self.remember(PNPM)
-        self.remember(FORCE_PUSH)
-        result = self.remember(FORCE_PUSH + "same: R1\nreplaces: R2", "s2")
+        self.remember(in_ci + "new: yes")
+        result = self.remember(in_ci + "same: R1\nreplaces: R2", "s2")
         self.assertTrue(result.text.startswith("Updated R1 (said again, 2 times now): Use pnpm, not npm."))
         self.assertEqual([item["id"] for item in self.memory()["items"]], ["R1", "R2"])
 
@@ -179,8 +197,8 @@ class WhichRuleTest(ServiceTestCase):
         self.assertEqual(self.memory()["items"][0]["enforce"]["mode"], "remind")
 
     def test_a_rule_that_had_to_be_said_again_is_blocked_and_no_longer_only_warned_about(self):
-        body = GENERATED.format("Codegen overwrites them.", "src/gen/")
-        self.remember(body)
+        body = GENERATED.format("Codegen overwrites them.", "src/gen/") + "forbid: edit src/gen/**\n"
+        self.remember(body + "enforce: remind")
         self.remember(body)
         warned = {"mode": "remind", "forbid": [{"action": "edit", "pattern": "src/gen/**"}]}
         self.assertEqual(self.memory()["items"][0]["enforce"], warned)
@@ -189,6 +207,34 @@ class WhichRuleTest(ServiceTestCase):
         self.assertEqual(self.memory()["items"][0]["enforce"], dict(warned, mode="block"))
         self.remember(body + "enforce: remind", "s3")
         self.assertEqual(self.memory()["items"][0]["enforce"]["mode"], "remind")
+
+    def test_a_ban_said_again_with_another_negation_word_keeps_its_forbid(self):
+        self.remember("rule: Never force push.\nwhy: It rewrites shared history.\nwho: Ana\nforbid: run git push --force")
+        result = self.remember("rule: Do not force push.\nwhy: History must stay.", "s2")
+        self.assertTrue(result.text.startswith("Updated R1 (said again, 2 times now): Never force push.\n"), result.text)
+        self.assertTrue(result.text.endswith("\n  enforced: the plugin blocks `git push --force`"), result.text)
+        item, = self.memory()["items"]
+        self.assertEqual((item["times_said"], item["source"]["who"], item["enforce"]["mode"]), (2, "Ana", "block"))
+        self.assertEqual(self.memory()["archive"], [])
+
+    def test_a_ban_said_again_in_another_word_order_keeps_its_forbid(self):
+        pairs = (("Never push to main directly.", "Never push directly to main."),
+                 ("Never push to main, open a PR.", "Open a PR, never push to main."))
+        for number, (first, again) in enumerate(pairs, start=1):
+            self.remember("rule: {}\nwhy: main is protected.\nwho: Ana\nforbid: run git push origin main\nnew: yes".format(first))
+            result = self.remember("rule: {}\nwhy: Reviews come first.".format(again), "s2")
+            self.assertTrue(result.text.startswith("Updated R{} (said again, 2 times now): {}\n".format(number, first)), result.text)
+            self.assertTrue(result.text.endswith("\n  enforced: the plugin blocks `git push origin main`"), result.text)
+        self.assertEqual([(item["times_said"], item["source"]["who"]) for item in self.memory()["items"]], [(2, "Ana")] * 2)
+        self.assertEqual(self.memory()["archive"], [])
+
+    def test_a_code_rule_said_again_does_not_block_edits_to_its_paths(self):
+        body = "rule: Never delete a migration; add a new one that reverts it.\nwhy: Deploys replay them.\npaths: db/migrations/\n"
+        self.assertNotIn("enforced", self.remember(body).text)
+        result = self.remember(body, "s2")
+        self.assertTrue(result.text.startswith("Updated R1 (said again, 2 times now): "), result.text)
+        self.assertNotIn("enforced", result.text)
+        self.assertIsNone(self.memory()["items"][0]["enforce"])
 
     def test_a_forbid_added_later_blocks_by_default(self):
         self.remember(FORCE_PUSH)
