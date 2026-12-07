@@ -16,6 +16,8 @@ PHRASES = (
     "convention", "rule", "policy", "remember that", "remember to", "keep in mind", "note that", "heads-up", "heads up",
     "instead of", "no longer", "is frozen", "are frozen", "freeze",
     "until", "for now", "for this session", "this session", "for today", "temporarily",
+    "i told you", "told you", "as i said", "how many times", "not again", "did it again", "once again", "stop doing",
+    "stop using", "you forgot", "you keep",
 )
 DO_NOT_VERBS = (
     "touch", "use", "run", "edit", "change", "modify", "commit", "push", "start", "add", "remove", "delete", "merge",

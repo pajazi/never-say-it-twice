@@ -2,7 +2,9 @@ from __future__ import annotations
 
 import unittest
 
-from nsit.conditions import FORBID_ERROR, parse_forbid, parse_until, says_when_it_ends
+from nsit.conditions import (
+    FORBID_ERROR, edit_ban, parse_forbid, parse_until, says_it_bans, says_when_it_ends,
+)
 from nsit.errors import InputError
 
 
@@ -77,6 +79,49 @@ class ParseUntilTest(unittest.TestCase):
                      "the redesign branch is merged", "redesign is merged into main", "exists src/[id]/page.tsx"):
             parsed = parse_until(text)
             self.assertEqual(parse_until(parsed["text"]), parsed, text)
+
+
+class SaysItBansTest(unittest.TestCase):
+    def test_a_ban_word_in_any_text_counts(self):
+        for text in (
+            "Never force-push to main", "Do not edit generated files", "Don't touch the checkout", "don’t run npm",
+            "No direct pushes", "Nobody edits src/gen", "no one pushes on Friday", "Avoid npm install", "Deploy without --force",
+            "Stop using npm", "Force-pushing is forbidden", "npm is banned here", "Edits are prohibited", "The API is frozen",
+            "Freeze the schema", "src/gen is off limits", "the folder is off-limits", "Hands off the checkout",
+            "You must not deploy", "We cannot push there", "we cant push", "dont push", "NEVER push",
+        ):
+            self.assertTrue(says_it_bans(["Use pnpm", text]), text)
+
+    def test_a_rule_that_only_says_what_to_do_bans_nothing(self):
+        for text in (
+            "Use pnpm", "Always run the tests before pushing", "Write commit messages in English", "Note the client's want",
+            "Nothing else matters", "Notify the team", "Use the knot component", "", "The stopwatch is important",
+        ):
+            self.assertFalse(says_it_bans([text]), text)
+        self.assertFalse(says_it_bans([]))
+
+
+class EditBanTest(unittest.TestCase):
+    PATHS = ["src/a/**", "docs/**"]
+    WARNED = {"mode": "remind", "forbid": [{"action": "edit", "pattern": path} for path in PATHS]}
+
+    def test_a_rule_against_changing_files_warns_before_edits_to_its_paths(self):
+        rules = (
+            "Do not edit anything under src/gen/ by hand", "Nobody touches src/pages/checkout/",
+            "Don't let anyone change these files", "Never modify the generated client", "src/legacy is frozen",
+            "Hands off the vendored code", "Stop overwriting the fixtures",
+        )
+        for rule in rules:
+            self.assertEqual(edit_ban(rule, self.PATHS), self.WARNED, rule)
+
+    def test_any_other_rule_and_a_rule_without_paths_get_none(self):
+        rules = (
+            "Use the legacy money helper", "Never use default exports", "Do not start the dev server",
+            "Use pnpm, not npm", "Edit the changelog with every release",
+        )
+        for rule in rules:
+            self.assertIsNone(edit_ban(rule, self.PATHS), rule)
+        self.assertIsNone(edit_ban("Do not edit anything under src/gen/ by hand", []))
 
 
 class ParseForbidTest(unittest.TestCase):

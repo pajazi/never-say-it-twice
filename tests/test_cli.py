@@ -19,6 +19,7 @@ quote: <their words, without any password, key or token value>
 paths: <only if it is limited to some files or folders, e.g. src/pages/checkout/>
 commands: <only if it is about running one command, e.g. git push>
 until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>, or a few words>
+forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>
 same: <id of a kept rule the user just said again, e.g. R2>
 replaces: <id of a kept rule this one changes, e.g. R2>
 EOF"""
@@ -45,6 +46,8 @@ class CliTest(unittest.TestCase):
     def test_the_template(self):
         self.assertEqual(cli.REMEMBER_TEMPLATE, TEMPLATE)
         self.assertIn("\n\n" + TEMPLATE + "\n  Leave out every line that does not apply.\n  More fields: when, ", cli.USAGE)
+        self.assertIn(", kind (rule or lesson), enforce (block, the default, or remind).\nnsit list", cli.USAGE)
+        self.assertEqual(cli.USAGE.count("forbid"), 1)
         self.assertEqual(cli.REMEMBER_HINT, "remember reads its fields from a heredoc:\n" + TEMPLATE)
 
     def test_the_template_itself_records_nothing(self):

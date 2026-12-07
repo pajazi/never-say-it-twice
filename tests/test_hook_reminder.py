@@ -13,8 +13,8 @@ REMINDER = (
     '- "from now on we use pnpm, not npm, in this repo"\n'
     "Before you answer, record each one that is a rule for this project, also a temporary one, with its own nsit "
     "remember (rule, why, who, quote; paths if it is about certain files or folders; until if the user said when it "
-    "ends; same: <id> if it repeats a kept rule, replaces: <id> if it changes one). Skip what is only about the task "
-    "at hand."
+    "ends; forbid if it bans a command or editing certain files, so the plugin stops it next time; same: <id> if it "
+    "repeats a kept rule, replaces: <id> if it changes one). Skip what is only about the task at hand."
 )
 STOP_REASON = (
     "never-say-it-twice: the user's last message seems to state a project rule, decision or convention, and nothing "
@@ -22,6 +22,7 @@ STOP_REASON = (
     "about the task at hand, finish without mentioning this."
 )
 BLOCK = json.dumps({"decision": "block", "reason": STOP_REASON}) + "\n"
+MATCHERS = {"PreToolUse": "Bash|Edit|Write|MultiEdit|NotebookEdit", "PostToolUseFailure": "Bash"}
 
 
 class ReminderFlowTest(HookFlowTestCase):
@@ -78,7 +79,7 @@ class ReminderFlowTest(HookFlowTestCase):
 
     def test_the_prompt_is_never_written(self):
         self.prompt(STATED + ", the pnpm-only decision")
-        self.assertEqual(json.loads(read_text(self.paths.pending_file)), {"session": "s1"})
+        self.assertEqual(json.loads(read_text(self.paths.pending_file)), {"session": "s1", "flags": ["rule"]})
         self.stop()
         written = [read_text(path) for path in self.root.rglob("*") if path.is_file()]
         self.assertEqual(written, ["state/\n"])
@@ -95,7 +96,7 @@ class HooksFileTest(unittest.TestCase):
         hooks = json.loads(read_text(RUN.with_name("hooks.json")))["hooks"]
         self.assertEqual(set(hooks), set(HANDLERS))
         for event, (entry,) in hooks.items():
-            self.assertEqual(entry.get("matcher"), "Bash" if event == "PreToolUse" else None)
+            self.assertEqual(entry.get("matcher"), MATCHERS.get(event))
             self.assertEqual(entry["hooks"], [{
                 "type": "command", "command": "python3", "args": ["${CLAUDE_PLUGIN_ROOT}/hooks/run.py", event], "timeout": 15,
             }])

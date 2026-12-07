@@ -43,7 +43,7 @@ def build_item(fields: Dict[str, List[str]], ctx: Context, item_id: str) -> dict
     errors: List[str] = []
     kind = _text(fields, "kind").lower() or "rule"
     rule, why = _text(fields, "rule"), _text(fields, "why")
-    mode = _text(fields, "enforce").lower() or "remind"
+    mode = _text(fields, "enforce").lower() or "block"
     if kind not in KINDS:
         errors.append("kind: use rule or lesson")
     if not rule:

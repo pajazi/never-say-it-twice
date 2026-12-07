@@ -126,7 +126,7 @@ class SafetyFlowTest(HookFlowTestCase):
         context = self.context("s1")
         self.assertTrue(context.startswith("never-say-it-twice: .claude/never-say-it-twice/memory.json is not a"))
         self.assertIn("\nreplaces: <id of a kept rule this one changes, e.g. R2>\nEOF\n", context)
-        self.assertTrue(context.endswith(" When one stops applying: nsit end <id> <reason>. nsit list shows them all."))
+        self.assertTrue(context.endswith(" record the fix the same way with a kind: lesson line."))
 
     def loaded_by(self, command: str) -> set:
         payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}})

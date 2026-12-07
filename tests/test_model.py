@@ -139,9 +139,10 @@ class BuildItemTest(unittest.TestCase):
         self.assertIs(parse_until, nsit.conditions.parse_until)
         self.assertIs(parse_forbid, nsit.conditions.parse_forbid)
 
-    def test_enforce_defaults_to_remind_and_needs_forbid(self):
-        self.assertEqual(make_item(forbid="run git push --force")["enforce"],
-                         {"mode": "remind", "forbid": [{"action": "run", "pattern": "git push --force"}]})
+    def test_enforce_defaults_to_block_and_needs_forbid(self):
+        forbid = [{"action": "run", "pattern": "git push --force"}]
+        self.assertEqual(make_item(forbid="run git push --force")["enforce"], {"mode": "block", "forbid": forbid})
+        self.assertEqual(make_item(forbid="run git push --force", enforce="Remind")["enforce"]["mode"], "remind")
         self.assertIsNone(make_item(enforce="block")["enforce"])
 
 
@@ -202,7 +203,7 @@ class WrittenTextTest(unittest.TestCase):
         self.assertEqual(item["source"]["how"], "X chat")
         self.assertEqual((item["source"]["session"], item["source"]["recorded"]), ("X", "X"))
         self.assertEqual(item["until"], {"type": "merged", "value": "#", "text": "until branch # is merged"})
-        self.assertEqual(item["enforce"], {"mode": "remind", "forbid": [{"action": "run", "pattern": "# now"}]})
+        self.assertEqual(item["enforce"], {"mode": "block", "forbid": [{"action": "run", "pattern": "# now"}]})
 
     def test_free_text_alone_changes_no_match_field(self):
         item = make_item(rule="Keep X out.", paths="src/api/")

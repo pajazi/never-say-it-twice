@@ -42,6 +42,13 @@ NO_END_CUE = (
     "until: nothing in the rule, why or quote says when this ends. Leave the until line out unless the user said when"
     " it ends; if they did, put their words in quote."
 )
+NO_BAN = (
+    "note: forbid was left out; the rule does not ban anything. Use forbid only for a command or an edit the rule says"
+    " must not happen."
+)
+ENFORCE_ALONE = (
+    "note: enforce was left out; it needs a forbid line (run <command> or edit <glob>) to know what to stop"
+)
 _FORBID = re.compile(r"(run|edit)\b\s*:?\s*(.+)", re.IGNORECASE)
 _END_CUE = re.compile(
     r"\b(?:until|till|unless|for\s+now|for\s+the\s+moment|today|tonight|tomorrow"
@@ -49,6 +56,17 @@ _END_CUE = re.compile(
     r"|before|after|once|during|freeze|frozen|merge[ds]?|release[ds]?|ship(?:s|ped)?|launch\w*|deadline|expir\w*|ends"
     r"|\d{4}-\d{2}-\d{2}|january|february|march|april|june|july|august|september|october|november|december"
     r"|jan|feb|apr|jun|jul|aug|sep|oct|nov|dec|monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b",
+    re.IGNORECASE,
+)
+_BAN = re.compile(
+    r"\b(?:never|not|no|nobody|avoid|without|stop|forbidden|banned|prohibited|frozen|freeze|off[\s-]+limits"
+    r"|hands[\s-]+off|cannot|(?:do|does|should|must|ca|wo)nt)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
+_EDIT_BAN = re.compile(
+    r"(?:\b(?:never|not|nobody|no\s+one|stop|avoid|cannot)|n['\u2019]t)\s+(?:\w+\s+){0,2}?"
+    r"(?:edit|touch|chang|modif|alter|overwrit|writ|delet|remov)\w*\b"
+    r"|\b(?:hands[\s-]+off|off[\s-]+limits|frozen|read[\s-]only)\b",
     re.IGNORECASE,
 )
 
@@ -74,6 +92,18 @@ def parse_until(text: str) -> Optional[dict]:
 def says_when_it_ends(texts: Iterable[str]) -> bool:
     """Whether any text has a word that speaks of an end, so an until was said and not made up."""
     return any(_END_CUE.search(text) for text in texts)
+
+
+def says_it_bans(texts: Iterable[str]) -> bool:
+    """Whether any text has a word that bans something, so a forbid stands for what was said and is not made up."""
+    return any(_BAN.search(text) for text in texts)
+
+
+def edit_ban(rule: str, paths: Sequence[str]) -> Optional[dict]:
+    """What enforces a rule that bans changing its paths and came without a forbid line: a warning, not a block."""
+    if not paths or not _EDIT_BAN.search(rule):
+        return None
+    return {"mode": "remind", "forbid": [{"action": "edit", "pattern": path} for path in paths]}
 
 
 def parse_forbid(values: Sequence[str]) -> List[dict]:

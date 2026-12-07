@@ -3,7 +3,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Dict, List, Optional, Sequence, Tuple
 
-from .conditions import NO_END_CUE, says_when_it_ends
+from .conditions import ENFORCE_ALONE, NO_BAN, NO_END_CUE, edit_ban, says_it_bans, says_when_it_ends
 from .context import Context
 from .errors import InputError, SecretBlocked, StoreError
 from .expiry import ended_reason
@@ -15,7 +15,7 @@ from .instructions import InstructionFiles
 from .memory import Memory
 from .model import FREE_FIELDS, MATCH_FIELDS, build_item, first_id, redact_written
 from .paths import Paths, ensure_gitignore
-from .render import list_text, sentence, until_phrase, where_text
+from .render import enforced_text, list_text, sentence, until_phrase, where_text
 from .repeat import merge_repeat, sessions
 from .secrets import Redactor
 from .store import Store
@@ -77,6 +77,19 @@ class MemoryService:
         except (StoreError, SecretBlocked, OSError):
             return []
 
+    def blocked(self, item_id: str) -> None:
+        """Adds to the item's history that the guard stopped a call, never what the call was; never raises."""
+        try:
+            with self._locked():
+                memory = self.store.load()
+                item = memory.get(item_id)
+                if item is not None:
+                    entry = {"when": self.ctx.timestamp, "event": "blocked", "session": self.ctx.session_id}
+                    item.setdefault("history", []).append(entry)
+                    self.store.save(memory)
+        except Exception:
+            pass
+
     def _expire(self, memory: Memory) -> List[dict]:
         git = GitInfo(self.ctx.root)
         ended: List[dict] = []
@@ -112,8 +125,15 @@ class MemoryService:
         applies = item["applies_to"]
         applies["paths"] = folder_globs(applies["paths"], self.ctx.root)
         self._refuse(redact_written(item, self.redactor.redact))
-        if item["until"] and not says_when_it_ends(" ".join(fields.get(key, [])) for key in END_CUE_FIELDS):
+        said = [" ".join(fields.get(key, [])) for key in END_CUE_FIELDS]
+        if item["until"] and not says_when_it_ends(said):
             raise InputError([NO_END_CUE])
+        if item["enforce"] and not says_it_bans(said):
+            item["enforce"] = None
+            del fields["forbid"]
+            fields.pop("enforce", None)
+            self.notes.append(NO_BAN)
+        item["enforce"] = item["enforce"] or edit_ban(item["rule"], applies["paths"])
         with self._locked():
             memory = self._load()
             existing, said_again = self._kept(memory, item, fields)
@@ -123,7 +143,7 @@ class MemoryService:
             changed = None if replaced else memory.find_changed(item)
             archived = self._add(memory, item, replaced or ([changed["id"]] if changed else []))
             self._commit(memory)
-        return Result(0, self._confirmation("Saved " + item["id"], item, archived))
+        return Result(0, self._confirmation("Saved " + item["id"], item, fields, archived))
 
     def _clean(self, fields: Dict[str, List[str]]) -> None:
         """Redacts the free text typed into fields; match text must not change, or it would match nothing.
@@ -174,7 +194,7 @@ class MemoryService:
         headline = ("Updated " if changed else "Already kept as ") + existing["id"]
         if said_again:
             headline += " (said again, {} times now)".format(existing["times_said"])
-        return Result(0, self._confirmation(headline, existing))
+        return Result(0, self._confirmation(headline, existing, fields))
 
     def _end(self, item_id: str, why: str, by: str) -> Result:
         item_id = self.redactor.redact(item_id)
@@ -226,9 +246,13 @@ class MemoryService:
         self.store.save(memory)
         return self.files.apply(changes)
 
-    def _confirmation(self, headline: str, item: dict, replaced: Sequence[str] = ()) -> str:
+    def _confirmation(
+        self, headline: str, item: dict, fields: Dict[str, List[str]], replaced: Sequence[str] = ()
+    ) -> str:
         missing = missing_paths(item["applies_to"]["paths"], self.ctx.root)
         note = [NOT_THERE.format(", ".join(missing), item["id"])] if missing else []
+        if fields.get("enforce") and not item.get("enforce"):
+            note.append(ENFORCE_ALONE)
         return "\n".join([confirmation(headline, item, replaced)] + note)
 
 
@@ -241,6 +265,8 @@ def confirmation(headline: str, item: dict, replaced: Sequence[str] = ()) -> str
     ]
     if item.get("until"):
         lines.append("  until: " + until_phrase(item))
+    if enforced_text(item):
+        lines.append("  enforced: " + enforced_text(item))
     if replaced:
         lines.append("  replaces: {} (moved to the archive)".format(", ".join(replaced)))
     return "\n".join(lines)

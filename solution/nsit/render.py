@@ -54,13 +54,32 @@ def until_phrase(item: dict) -> str:
     return text[len("until "):] if text.lower().startswith("until ") else text
 
 
-def item_line(item: dict) -> str:
+def source_text(item: dict) -> str:
     source = item.get("source") or {}
-    origin = ", ".join(str(source[key]) for key in ("who", "how", "when") if source.get(key))
+    return ", ".join(str(source[key]) for key in ("who", "how", "when") if source.get(key))
+
+
+def enforced_text(item: dict) -> str:
+    """What the plugin stops for this item, as "the plugin blocks `git push --force`"; "" when it stops nothing."""
+    enforce = item.get("enforce") or {}
+    forms = {"run": "`{}`", "edit": "edits to {}"}
+    stopped = [
+        forms.get(entry.get("action"), "{}").format(str(entry.get("pattern", "")).replace("`", "'"))
+        for entry in enforce.get("forbid") or []
+    ]
+    if not stopped:
+        return ""
+    does = "warns once per session before" if enforce.get("mode") == "remind" else "blocks"
+    return "the plugin {} {}".format(does, ", ".join(stopped))
+
+
+def item_line(item: dict) -> str:
     parts = [sentence(item.get("rule")), "Why: " + sentence(item.get("why")), sentence("Applies to: " + where_text(item))]
     if item.get("until"):
         parts.append(sentence("Until: " + until_phrase(item)))
-    parts += [sentence("Source: " + origin), "[{}]".format(item.get("id", ""))]
+    if enforced_text(item):
+        parts.append(sentence("Enforced: " + enforced_text(item)))
+    parts += [sentence("Source: " + source_text(item)), "[{}]".format(item.get("id", ""))]
     line = _no_imports("- " + " ".join(" ".join(parts).split()))
     return line.replace("<!--", "<! --").replace("-->", "-- >")
 
@@ -102,6 +121,8 @@ def _active_line(item: dict) -> str:
     details: List[str] = ["applies to: " + where_text(item)]
     if item.get("until"):
         details.append("until " + until_phrase(item))
+    if enforced_text(item):
+        details.append("enforced: " + enforced_text(item))
     details.append("kept in: " + str(item.get("lives_in", "")))
     return "{}  {}  ({})".format(item.get("id", ""), sentence(item.get("rule")), "; ".join(details))
 

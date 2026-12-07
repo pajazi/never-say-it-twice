@@ -1,4 +1,4 @@
-"""Runs nsit calls typed in the Bash tool; any other command returns before the rest of the plugin is loaded."""
+"""Runs nsit calls typed in the Bash tool; any other tool call goes to the guard, which stops what a rule forbids."""
 from __future__ import annotations
 
 import shlex
@@ -17,20 +17,21 @@ UNEXPECTED = "never-say-it-twice hit an unexpected error ({}); details are in {}
 
 def handle(payload: dict, ctx: Context) -> Optional[dict]:
     tool_input = payload.get("tool_input")
-    if payload.get("tool_name") != "Bash" or not isinstance(tool_input, dict):
+    if not isinstance(tool_input, dict):
         return None
     command = tool_input.get("command")
-    if not isinstance(command, str):
-        return None
-    try:
-        call = parse_bash(command)
-    except CommandError as error:
-        from ..service import failure
+    if payload.get("tool_name") == "Bash" and isinstance(command, str):
+        try:
+            call = parse_bash(command)
+        except CommandError as error:
+            from ..service import failure
 
-        return rewrite(tool_input, failure(str(error)))
-    if call is None:
-        return None
-    return rewrite(tool_input, _run(call, ctx))
+            return rewrite(tool_input, failure(str(error)))
+        if call is not None:
+            return rewrite(tool_input, _run(call, ctx))
+    from ..guard import decide
+
+    return decide(payload, ctx)
 
 
 def rewrite(tool_input: dict, result: Result) -> dict:

@@ -174,6 +174,38 @@ class WhichRuleTest(ServiceTestCase):
         self.assertEqual(self.memory()["items"][0]["enforce"], {"mode": "block", "forbid": forbid})
         self.remember(FORCE_PUSH + "enforce: remind", "s3")
         self.assertEqual(self.memory()["items"][0]["enforce"], {"mode": "remind", "forbid": forbid})
+        self.remember(FORCE_PUSH + "forbid: run git push --force-with-lease", "s1")
+        self.assertEqual(self.memory()["items"][0]["enforce"]["mode"], "remind")
+
+    def test_a_rule_that_had_to_be_said_again_is_blocked_and_no_longer_only_warned_about(self):
+        body = GENERATED.format("Codegen overwrites them.", "src/gen/")
+        self.remember(body)
+        self.remember(body)
+        warned = {"mode": "remind", "forbid": [{"action": "edit", "pattern": "src/gen/**"}]}
+        self.assertEqual(self.memory()["items"][0]["enforce"], warned)
+        result = self.remember(body, "s2")
+        self.assertIn("\n  enforced: the plugin blocks edits to src/gen/**\n", result.text)
+        self.assertEqual(self.memory()["items"][0]["enforce"], dict(warned, mode="block"))
+        self.remember(body + "enforce: remind", "s3")
+        self.assertEqual(self.memory()["items"][0]["enforce"]["mode"], "remind")
+
+    def test_a_forbid_added_later_blocks_by_default(self):
+        self.remember(FORCE_PUSH)
+        result = self.remember(FORCE_PUSH + "forbid: run git push --force", "s2")
+        self.assertTrue(result.text.endswith("\n  enforced: the plugin blocks `git push --force`"), result.text)
+        forbid = [{"action": "run", "pattern": "git push --force"}]
+        self.assertEqual(self.memory()["items"][0]["enforce"], {"mode": "block", "forbid": forbid})
+
+    def test_a_blocked_call_does_not_count_as_the_session_that_said_it(self):
+        self.remember(FORCE_PUSH + "forbid: run git push --force")
+        self.service("s2").blocked("R1")
+        item = self.memory()["items"][0]
+        self.assertEqual(item["history"][-1], {"when": STAMP, "event": "blocked", "session": "s2"})
+        self.assertEqual(item["times_said"], 1)
+        result = self.remember(FORCE_PUSH, "s2")
+        self.assertTrue(result.text.startswith("Updated R1 (said again, 2 times now): "), result.text)
+        self.service("s2").blocked("R9")
+        self.assertEqual(len(self.memory()["items"][0]["history"]), 3)
 
 
 if __name__ == "__main__":

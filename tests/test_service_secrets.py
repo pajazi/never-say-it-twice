@@ -102,7 +102,8 @@ class WrittenOnlyTest(ServiceTestCase):
         self.assertEqual(item["source"]["recorded"], "2026-12-05T10:15:00Z")
         self.assertEqual(item["history"], [{"when": "2026-12-05T10:15:00Z", "event": "created", "session": "s1"}])
         self.assertEqual(item["enforce"]["mode"], "block")
-        self.assertIn("until the end of the session of 2026-12-05; kept in: CLAUDE.md", self.service(redactor=redactor).list().text)
+        listed = self.service(redactor=redactor).list().text
+        self.assertIn("until the end of the session of 2026-12-05; enforced: the plugin blocks `npm install`; kept in: ", listed)
 
     def test_a_repeat_still_finds_its_session(self):
         redactor = Redactor(self.PLUGIN_WORDS)

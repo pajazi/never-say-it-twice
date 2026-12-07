@@ -26,12 +26,15 @@ quote: <their words, without any password, key or token value>
 paths: <only if it is limited to some files or folders, e.g. src/pages/checkout/>
 commands: <only if it is about running one command, e.g. git push>
 until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>, or a few words>
+forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>
 same: <id of a kept rule the user just said again, e.g. R2>
 replaces: <id of a kept rule this one changes, e.g. R2>
 EOF
 Leave out every line that does not apply, and never write a password, key or token value in any field. Kept rules \
 end in their id, like [R2]: change or end them only with nsit, never by editing their lines. When one stops applying: \
-nsit end <id> <reason>. nsit list shows them all."""
+nsit end <id> <reason>. nsit list shows them all. A rule with a forbid line is enforced: the plugin stops that command \
+or edit before it runs. When a command fails for a reason a later session would hit again, record the fix the same way \
+with a kind: lesson line."""
 
 
 class SessionFlowTest(HookFlowTestCase):
@@ -87,11 +90,11 @@ class SessionFlowTest(HookFlowTestCase):
 
     def test_template_text_left_in_is_not_taken_for_a_value(self):
         template = PROTOCOL.split("\n")
-        copied = [PNPM] + [line for line in template if line.startswith(("paths:", "commands:", "until:", "same:", "replaces:"))]
+        copied = [PNPM] + [line for line in template if line.startswith(("paths:", "commands:", "until:", "forbid:", "same:", "replaces:"))]
         code, out, _ = self.remember("\n".join(copied + ["quote: free text"]))
         self.assertEqual((code, out.split("\n")[2:4]), (0, ["  applies to: whole project", "  kept in: CLAUDE.md"]))
         item = self.memory()["items"][0]
-        self.assertEqual((item["until"], item["source"]["quote"]), (None, ""))
+        self.assertEqual((item["until"], item["enforce"], item["source"]["quote"]), (None, None, ""))
         code, _, err = self.remember("rule: Freeze the API\nwhy: launch\nuntil: merged <branch>\ncommands: git checkout <branch>")
         self.assertEqual((code, err), (1, (
             "nsit: until: fill in <branch> or leave the line out\nnsit: commands: fill in <branch> or leave the line out\n"
@@ -184,7 +187,7 @@ class CommandFlowTest(HookFlowTestCase):
         code, out, _ = self.bash("nsit help")
         self.assertEqual(code, 0)
         self.assertIn("nsit end <id> <reason>", out)
-        self.assertIn("\n" + "\n".join(PROTOCOL.split("\n")[1:12]) + "\n", out)
+        self.assertIn("\n" + "\n".join(PROTOCOL.split("\n")[1:13]) + "\n", out)
         self.assertEqual(self.bash("nsit list"), (0, "No active rules or lessons.\n", ""))
 
 

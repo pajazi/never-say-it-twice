@@ -15,6 +15,9 @@ PROTOCOL_END = (
     "Leave out every line that does not apply, and never write a password, key or token value in any field."
     " Kept rules end in their id, like [R2]: change or end them only with nsit, never by editing their lines."
     " When one stops applying: nsit end <id> <reason>. nsit list shows them all."
+    " A rule with a forbid line is enforced: the plugin stops that command or edit before it runs."
+    " When a command fails for a reason a later session would hit again, record the fix the same way with a"
+    " kind: lesson line."
 )
 ENDED = "Ended since the last session; they no longer apply, even if an instruction file still shows them:"
 MANUAL = "The plugin cannot check when these end; once it has happened, run nsit end <id> <reason>:"

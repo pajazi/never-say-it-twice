@@ -18,6 +18,7 @@ REMEMBER_TEMPLATE = "\n".join([
     "commands: <only if it is about running one command, e.g. git push>",
     "until: <only if it ends: YYYY-MM-DD, session, merged <branch>, tag <name>, exists <path>, gone <path>,"
     " or a few words>",
+    "forbid: <only if it bans a command or editing files: run git push --force, or edit src/gen/**>",
     "same: <id of a kept rule the user just said again, e.g. R2>",
     "replaces: <id of a kept rule this one changes, e.g. R2>",
     "EOF",
@@ -28,8 +29,7 @@ USAGE = "\n".join([
     "",
     REMEMBER_TEMPLATE,
     "  Leave out every line that does not apply.",
-    "  More fields: when, how, tasks, topic, kind (rule or lesson),",
-    "  forbid (run <command> | edit <glob>), enforce (remind or block).",
+    "  More fields: when, how, tasks, topic, kind (rule or lesson), enforce (block, the default, or remind).",
     "nsit list [--all]        the rules kept now (--all adds the ended and replaced ones)",
     "nsit end <id> <reason>   end a rule that stopped applying",
 ])

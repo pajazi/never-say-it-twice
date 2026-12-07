@@ -5,8 +5,8 @@ import unittest
 
 from nsit.memory import Memory
 from nsit.render import (
-    SECTION_END, SECTION_START, claude_section, imports_section, item_line, list_text, rules_file, sentence,
-    short_rule, until_phrase, where_text,
+    SECTION_END, SECTION_START, claude_section, enforced_text, imports_section, item_line, list_text, rules_file,
+    sentence, short_rule, source_text, until_phrase, where_text,
 )
 from tests.support import make_item
 
@@ -108,6 +108,32 @@ class ItemLineTest(unittest.TestCase):
         self.assertNotIn("<!--", line)
         self.assertNotIn("-->", line)
 
+    def test_what_the_plugin_enforces_stands_before_the_source(self):
+        item = make_item(
+            "R4", rule="Never force-push to main", why="It rewrites shared history", until="2026-12-31",
+            forbid="run git push --force, edit src/gen/",
+        )
+        self.assertEqual(enforced_text(item), "the plugin blocks `git push --force`, edits to src/gen/**")
+        self.assertEqual(item_line(item), (
+            "- Never force-push to main. Why: It rewrites shared history. Applies to: whole project. Until: 2026-12-31. "
+            "Enforced: the plugin blocks `git push --force`, edits to src/gen/**. "
+            "Source: the user, said in chat, 2026-12-05. [R4]"
+        ))
+        self.assertEqual(source_text(item), "the user, said in chat, 2026-12-05")
+
+    def test_remind_mode_and_no_forbid(self):
+        item = make_item(rule="Do not skip the hooks", forbid="run git commit --no-verify", enforce="remind")
+        self.assertEqual(enforced_text(item), "the plugin warns once per session before `git commit --no-verify`")
+        self.assertIn(" Enforced: the plugin warns once per session before `git commit --no-verify`. Source: ", item_line(item))
+        self.assertEqual(enforced_text(make_item()), "")
+        self.assertNotIn("Enforced", item_line(make_item()))
+
+    def test_an_enforced_command_cannot_break_the_code_span_or_import_a_file(self):
+        item = make_item(rule="Never post the fixture", forbid="run curl -d @fixtures/order.json, run echo `date`, edit @types/")
+        line = item_line(item)
+        self.assertIn("Enforced: the plugin blocks `curl -d` `@fixtures/order.json`, `echo 'date'`, edits to `@types/**`.", line)
+        self.assertIsNone(re.search(r"(?<![^\s])@", line))
+
 
 class ClaudeSectionTest(unittest.TestCase):
     def test_no_items(self):
@@ -171,12 +197,15 @@ class ListTextTest(unittest.TestCase):
         memory.add(make_item("R1", paths="src/api/", until="merged api-v2"))
         memory.add(make_item("R2", rule="Write commit messages in English"))
         memory.add(make_item("R3", rule="Run the tests first", commands="git push", until="session"))
+        memory.add(make_item("R4", rule="Never force-push", forbid="run git push --force"))
         memory.archive_item("R2", "ended", "the team switched to German", "2026-12-06T09:00:00Z", "Mia")
         self.assertEqual(list_text(memory), (
-            "Active (2):\n"
+            "Active (3):\n"
             "R1  Use pnpm, not npm.  (applies to: src/api/**; until branch api-v2 is merged; "
             "kept in: .claude/rules/never-say-it-twice/src-api.md)\n"
             "R3  Run the tests first.  (applies to: before `git push`; until the end of the session of 2026-12-05; "
+            "kept in: CLAUDE.md)\n"
+            "R4  Never force-push.  (applies to: whole project; enforced: the plugin blocks `git push --force`; "
             "kept in: CLAUDE.md)\n"
             "1 ended or replaced; nsit list --all shows them."
         ))

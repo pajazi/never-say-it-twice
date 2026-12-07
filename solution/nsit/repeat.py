@@ -30,6 +30,7 @@ def merge_repeat(existing: dict, item: dict, fields: Dict[str, List[str]], said_
     Said again (another session, or same:) never rewrites what was agreed first: the rule text, why and source
     stay, and a project-wide rule stays project-wide. What was given this time goes into the history entry.
     A correction in the same session overwrites. Scopes of a scoped rule and forbid entries add up.
+    A rule that had to be said again is no longer only warned about: remind becomes block.
     """
     before = copy.deepcopy(existing)
     project_wide = scope_of(existing) == "project"
@@ -43,6 +44,8 @@ def merge_repeat(existing: dict, item: dict, fields: Dict[str, List[str]], said_
         if not _same(new, _get(existing, place)):
             _put(existing, place, copy.deepcopy(new))
     _merge_enforce(existing, item, fields)
+    if said_again and not fields.get("enforce") and (existing.get("enforce") or {}).get("mode") == "remind":
+        existing["enforce"]["mode"] = "block"
     if existing == before and not said_again:
         return False
     entry: Dict[str, Any] = {"when": ctx.timestamp, "event": "updated", "session": ctx.session_id}
@@ -57,7 +60,8 @@ def merge_repeat(existing: dict, item: dict, fields: Dict[str, List[str]], said_
 
 
 def sessions(item: dict) -> Set[str]:
-    said_in = {str(entry.get("session", "")) for entry in item.get("history") or [] if isinstance(entry, dict)}
+    said = (entry for entry in item.get("history") or [] if isinstance(entry, dict) and entry.get("event") != "blocked")
+    said_in = {str(entry.get("session", "")) for entry in said}
     return said_in | {str((item.get("source") or {}).get("session", ""))}
 
 
@@ -77,7 +81,7 @@ def _merge_enforce(existing: dict, item: dict, fields: Dict[str, List[str]]) -> 
     old = existing.get("enforce") or {}
     forbid = list(old.get("forbid") or [])
     forbid += [entry for entry in (item.get("enforce") or {}).get("forbid") or [] if entry not in forbid]
-    mode = " ".join(fields["enforce"]).strip().lower() if fields.get("enforce") else old.get("mode", "remind")
+    mode = " ".join(fields["enforce"]).strip().lower() if fields.get("enforce") else old.get("mode", "block")
     existing["enforce"] = {"mode": mode, "forbid": forbid} if forbid else None
 
 
